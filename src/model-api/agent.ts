@@ -162,7 +162,7 @@ export class ModelApiAgent {
 		// The same for every chat, so the server's prompt cache serves it to each new chat too. The
 		// time isn't here: every message says when it was sent (the plugin's `sentAt`).
 		const sections = [
-			section("toolbelt", () => mcp.instructions || "ToolBelt's tools read what the person's ToolBelt plugins show."),
+			section("toolbelt", () => mcp.instructions || "ToolBelt's tools read what the person's ToolBelt plugins show, and act where the person lets agents act, asking them first."),
 			...(c.instructions ? [section("instructions", () => c.instructions)] : []),
 		];
 		const registry = createRegistry();
@@ -218,7 +218,8 @@ export class ModelApiAgent {
 				const toolCallId = `call-${++chat.calls}`;
 				const name = `toolbelt.${t.name}`;
 				chat.report?.({ sessionUpdate: "tool_call", toolCallId, title: name, name, kind: t.name.startsWith("read") ? "read" : "other", status: "in_progress", rawInput: input });
-				const r = await chat.mcp.call(t.name, input);
+				// ToolBelt's progress while the call waits for the person (an approval): shown on the call.
+				const r = await chat.mcp.call(t.name, input, (message) => chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress", _meta: { toolbelt: { progress: message } } }));
 				chat.report?.({
 					sessionUpdate: "tool_call_update",
 					toolCallId,

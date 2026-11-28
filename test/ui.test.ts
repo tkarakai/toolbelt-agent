@@ -272,3 +272,8 @@ test("a failed Model API test opens “Before you start” at what went wrong", 
 	const failed = view({ settings, page: { view: "agent", id: "model-api" }, models: { state: "failed", text: "The server refused the API key." } });
 	expect(cardById(failed, "server").children[0].fields.find((f: any) => f.id === "model").description).toContain("refused the API key");
 });
+test("while a ToolBelt call waits for the person's approval, the chat's title says so", () => {
+	const messages = [{ role: "user" as const, text: "Mark it done" }, { role: "tool" as const, text: "Waiting for your approval in ToolBelt…", tool: { name: "run_action" } }];
+	expect(view({ status: "working", messages, waiting: true })).toMatchObject({ busy: true, subtitle: "Claude Code · waiting for your approval…" });
+	expect(view({ status: "working", messages, waiting: false }).subtitle).toBe("Claude Code · working…");
+});

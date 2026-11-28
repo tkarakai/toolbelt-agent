@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Chat, VISIBLE_MESSAGES, toolName } from "../src/chat";
+import { Chat, VISIBLE_MESSAGES, WAITING, toolName } from "../src/chat";
 
 test("streams an answer into one message and settles it", () => {
 	const chat = new Chat();
@@ -33,4 +33,31 @@ test("long conversations show the recent messages and say how many are hidden", 
 	expect(visible).toHaveLength(VISIBLE_MESSAGES + 1);
 	expect(visible[0]).toEqual({ role: "system", text: "5 earlier messages not shown" });
 	expect(visible.at(-1)!.text).toBe(`q${VISIBLE_MESSAGES + 4}`);
+});
+
+test("a ToolBelt call waiting for the person's approval says so until it settles", () => {
+	const c = new Chat();
+	c.apply({ sessionUpdate: "tool_call", toolCallId: "r", name: "mcp__toolbelt__read_screen", status: "in_progress" } as never);
+	c.apply({ sessionUpdate: "tool_call", toolCallId: "a", name: "mcp__toolbelt__fill_form", status: "in_progress" } as never);
+	// Only calls that may ask the person wait for an approval.
+	expect(c.markWaiting("r")).toBe(false);
+	expect(c.markWaiting("a")).toBe(true);
+	expect(c.markWaiting("a")).toBe(false);
+	expect(c.messages.map((m) => m.text)).toEqual(["running…", `${WAITING}…`]);
+	expect(c.waiting).toBe(true);
+	c.apply({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "failed", rawOutput: "The person refused" } as never);
+	expect(c.messages[1]!.text).toBe("failed");
+	expect(c.waiting).toBe(false);
+	expect(c.markWaiting("a")).toBe(false);
+});
+
+test("ToolBelt's progress relayed by the agent shows at once, for any tool, and a settled answer clears it", () => {
+	const c = new Chat();
+	c.apply({ sessionUpdate: "tool_call", toolCallId: "s", name: "toolbelt.show_screen", status: "in_progress" } as never);
+	c.apply({ sessionUpdate: "tool_call_update", toolCallId: "s", status: "in_progress", _meta: { toolbelt: { progress: "Waiting for your approval in ToolBelt" } } } as never);
+	expect(c.messages[0]!.text).toBe(`${WAITING}…`);
+	expect(c.waiting).toBe(true);
+	c.settle();
+	expect(c.messages[0]!.text).toBe("running…");
+	expect(c.waiting).toBe(false);
 });

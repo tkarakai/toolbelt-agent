@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Requires ToolBelt 0.10.0 or newer (plugin protocol 3, public SDK 0.7.0).
+- **Agents can act, asking you first.** In plugins you let agents act on (Settings → Agents), the agent can now run actions and fill forms through ToolBelt's new `run_action` and `fill_form` tools, which the plugin allows like ToolBelt's other tools. ToolBelt asks you in its own dialog, drawn over the floating window, before anything changes. The agent is told so: it makes changes only when you asked for them or agreed, says what it's about to do, and doesn't retry what you refused. Elsewhere it stays read-only and says what you can do instead.
+- **"Waiting for your approval in ToolBelt."** While ToolBelt waits for your answer to an agent's request, the step in the chat says so, and so does the window's title. With Model API it shows as soon as ToolBelt asks; with other agents, once an action or form step has waited about a second.
+- The window declares what each of its buttons does, for ToolBelt's change journal. Agents still can't read or use the Agent window itself.
 
 ## 0.4.2 — 2026-11-28
 - **Keep the model loaded.** Model API with a server on this Mac has a new switch, "Keep the model loaded". While ToolBelt runs, it asks the model for a one-word answer every minute. If the server dropped the model, that loads it again, so a chat's first answer doesn't wait 20–40 s for loading. The settings show when it last checked. If it can't keep the model loaded for two checks in a row (one is a server restarting), a notice says why, the plugin's sidebar item shows "!", and the ask bar says so. It keeps trying, waiting longer each time (1, 2, 4, 8, then every 15 minutes), and says when the model is back; **Try now** checks at once. If something else keeps unloading the model (another model, low memory), it says so and checks less often instead of reloading it every minute. Works with oMLX, llama.cpp and LM Studio (measured), and other servers that load a model on request; a server that answers with a different model than the one chosen (LM Studio does, for a model it doesn't have) counts as a failure.

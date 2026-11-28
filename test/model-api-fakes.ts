@@ -106,8 +106,11 @@ export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: n
 	return { url: `http://127.0.0.1:${server.port}/v1`, seen, stop: () => server.stop(true) };
 }
 
-/** ToolBelt's MCP server, in memory: one tool, `read_screen`. */
-export function fakeMcp(calls: { name: string; args: unknown }[] = []): () => McpTransport {
+/**
+ * ToolBelt's MCP server, in memory: one tool, `read_screen`. With `progress`, a call that asks for
+ * progress hears it first, as ToolBelt reports a call waiting for the person's approval.
+ */
+export function fakeMcp(calls: { name: string; args: unknown }[] = [], progress?: string): () => McpTransport {
 	return () => {
 		let onLine: (line: string) => void = () => {};
 		const reply = (id: unknown, result: unknown) => queueMicrotask(() => onLine(JSON.stringify({ jsonrpc: "2.0", id, result })));
@@ -118,6 +121,8 @@ export function fakeMcp(calls: { name: string; args: unknown }[] = []): () => Mc
 				else if (m.method === "tools/list") reply(m.id, { tools: [{ name: "read_screen", description: "Reads a plugin's screen.", inputSchema: { type: "object", properties: { plugin: { type: "string" } }, required: ["plugin"] } }] });
 				else if (m.method === "tools/call") {
 					calls.push({ name: m.params.name, args: m.params.arguments });
+					const token = m.params._meta?.progressToken;
+					if (progress && token !== undefined) queueMicrotask(() => onLine(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: token, progress: 0, total: 60, message: progress } })));
 					reply(m.id, { content: [{ type: "text", text: "OnTrack · Today: Budget review (due 3 PM), Sign contract (due 5 PM)" }] });
 				}
 			},

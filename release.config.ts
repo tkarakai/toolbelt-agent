@@ -1,11 +1,7 @@
 import { json, packagePlugin, run, updateJSONVersion, type ReleaseConfig } from "@toolbelt/sdk/release";
 
-/** The Toolbelt version packages are checked against: the minimum this plugin requires. */
-const HOST_VERSION = "0.8.0";
-
 export default {
 	repo: "tkarakai/toolbelt-agent",
-	hostVersion: HOST_VERSION,
 	products: {
 		plugin: {
 			changelog: "CHANGELOG.md",
@@ -19,7 +15,8 @@ export default {
 				await run(["bun", "scripts/build.ts"]);
 				// Built on Linux, installed on Macs: refuse names that differ only by letter case.
 				await run(["bun", "scripts/check-case.ts", "--git", "dist/package"]);
-				return packagePlugin("dist/package", "artifacts", HOST_VERSION, []);
+				// Probed as the ToolBelt version the pinned SDK matches (`HOST_VERSION`).
+				return packagePlugin("dist/package", "artifacts");
 			},
 		},
 	},

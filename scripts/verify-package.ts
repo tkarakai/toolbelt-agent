@@ -36,9 +36,10 @@ try {
 	const env = { PATH: "/usr/bin:/bin", HOME: root, SHELL: "/bin/sh", TOOLBELT_PLUGIN: m.id, TOOLBELT_PLUGIN_VERSION: m.version, TOOLBELT_DATA_DIR: data, TOOLBELT_PACKAGE_ROOT: pkg, TOOLBELT_AGENT_COMMAND: JSON.stringify([process.execPath, "/nonexistent/cli.js", "--socket", join(root, "agent.sock")]) };
 	const proc = Bun.spawn([process.execPath, join(pkg, "index.js")], { cwd: root, env, stdin: "pipe", stdout: "pipe", stderr: "inherit", timeout: 15000 });
 	const send = (msg: unknown) => proc.stdin.write(JSON.stringify(msg) + "\n");
-	send({ type: "hello", protocol: 2, capabilities: m.capabilities.required, plugin: { id: m.id }, host: { name: "verify", version: "0.8.0" } });
+	send({ type: "hello", protocol: 3, capabilities: m.capabilities.required, plugin: { id: m.id }, host: { name: "verify", version: "0.10.0" } });
 	let buffer = "";
 	let step = "ready";
+	let events = 0;
 	for await (const bytes of proc.stdout) {
 		buffer += new TextDecoder().decode(bytes);
 		for (let at; (at = buffer.indexOf("\n")) >= 0; ) {
@@ -53,7 +54,7 @@ try {
 			if (msg.type === "render") {
 				validateTree(msg.tree);
 				if (msg.surface !== "floating" || msg.tree.type !== "floating") throw Error("Expected a floating tree");
-				const event = (name: string, payload: unknown = {}) => send({ type: "event", surface: "floating", instance: "person", name, payload });
+				const event = (name: string, payload: unknown = {}) => send({ type: "event", id: `verify-${++events}`, surface: "floating", instance: "person", name, payload, origin: "person" });
 				if (step === "settings") {
 					if (msg.tree.subtitle !== "Agent settings") throw Error("First run should list the agents");
 					step = "add";

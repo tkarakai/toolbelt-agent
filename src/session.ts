@@ -3,22 +3,33 @@
 // anything but ToolBelt's tools. Closing it (a new chat, other settings) stops the agent.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { AcpClient, AgentError, spawnTransport, type McpServer, type Modes, type PermissionOutcome, type PermissionRequest, type Transport } from "./acp";
+import { AcpClient, AgentError, spawnTransport, type McpServer, type Modes, type PermissionOutcome, type PermissionRequest, type ToolCall, type Transport } from "./acp";
 import type { Resolved } from "./agents";
 import type { Message } from "@toolbelt/sdk";
-import { Chat, toolName } from "./chat";
+import { APPROVAL_TOOLS, Chat, toolName } from "./chat";
 
 export type Status = "idle" | "starting" | "working";
 export type Problem = { text: string; install?: string; settings?: boolean };
 
 export const CLIENT = { name: "toolbelt-agent", title: "ToolBelt Agent", version: "0.4.2" };
 
-/** What the agent is told before the person's first question. */
+/**
+ * What the agent is told before the person's first question. It agrees with ToolBelt's own MCP
+ * server instructions: acting asks the person in ToolBelt, and elsewhere access is read-only.
+ */
 export const PREAMBLE = `You are the assistant inside ToolBelt, a macOS app whose plugins show screens (tasks, software updates, processes and more). The person is looking at ToolBelt while they talk to you.
 
-Answer from ToolBelt's screens with the \`toolbelt\` MCP tools: \`toolbelt_status\` lists the plugins, \`list_screens\` their screens and view controls, \`read_screen\` reads one with your own search, filters and sort, \`search_screens\` searches across them, and \`show_screen\` puts a screen on the person's display (they approve it the first time). Show them what you found when it helps.
+Answer from ToolBelt's screens with the \`toolbelt\` MCP tools: \`toolbelt_status\` lists the plugins, \`list_screens\` their screens and view controls, \`read_screen\` reads one with your own search, filters and sort, \`search_screens\` searches across them, and \`show_screen\` puts a screen on the person's display, after they allow it. Show them what you found when it helps.
+
+In plugins the person lets agents act on, \`read_screen\` lists each action and fillable form: \`run_action\` runs an action and \`fill_form\` fills a form, in your own copy of the screen. Changes ask the person in ToolBelt and wait up to a minute for their answer: make them only when the person asked for them or agreed, say what you are about to do, and never retry a refusal unless they ask. In other plugins access is read-only: describe what the person can do in ToolBelt rather than claiming to have done it.
 
 You have no other tools here: no files, no shell, no web. Keep answers short and concrete.`;
+
+/**
+ * How long a ToolBelt call that may ask the person (\`APPROVAL_TOOLS\`) runs before it shows as
+ * waiting for their approval, for agents that don't relay ToolBelt's progress.
+ */
+export const WAIT_MS = 1000;
 
 export type SessionOptions = {
 	/** The agent to start, resolved when the conversation starts. */
@@ -243,6 +254,9 @@ export class AgentSession {
 			update: (sessionId, update) => {
 				if (this.loading || sessionId !== this.sessionId) return;
 				if (this.chat.apply(update)) this.o.changed();
+				if (update.sessionUpdate !== "tool_call") return;
+				const call = update as unknown as ToolCall;
+				if (APPROVAL_TOOLS.has(toolName(call))) this.waitFor(call.toolCallId);
 			},
 			permission: (request) => this.permission(request),
 			closed: (reason) => {
@@ -305,6 +319,17 @@ export class AgentSession {
 		} catch (e) {
 			this.o.log?.(`couldn't switch Claude Code to its ${CLAUDE_MODE} mode: ${(e as Error).message}`);
 		}
+	}
+
+	/**
+	 * ToolBelt draws its approval dialog over the floating window and the call waits for the
+	 * person's answer: once it has run for \`WAIT_MS\`, the chat says so on the call.
+	 */
+	private waitFor(toolCallId: string) {
+		const chat = this.chat;
+		setTimeout(() => {
+			if (this.chat === chat && chat.markWaiting(toolCallId)) this.o.changed();
+		}, WAIT_MS);
 	}
 
 	/** ToolBelt's MCP server, as the agent should start it. */
