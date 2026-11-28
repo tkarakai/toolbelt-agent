@@ -265,3 +265,45 @@ test("a failed prepare stays quiet: the question reports it", async () => {
 	await s.ask("Hi");
 	expect(s.problem?.text).toBe("No model chosen.");
 });
+
+test("ToolBelt's acting tools are allowed like its other tools: ToolBelt's own approvals guard them", async () => {
+	const answers: any[] = [];
+	const { s } = session(async (a, id) => {
+		const options = [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
+		for (const name of ["mcp__toolbelt__run_action", "mcp__toolbelt__fill_form", "mcp__toolbelt__list_plugins", "toolbelt.run_action"])
+			answers.push((await a.ask("session/request_permission", { sessionId: id, toolCall: { toolCallId: name, name }, options })).result);
+	});
+	await s.ask("Mark it done");
+	expect(answers.every((r) => r.outcome.optionId === "allow")).toBe(true);
+	expect(s.chat.messages.some((m) => m.role === "system")).toBe(false);
+});
+
+test("the preamble agrees with ToolBelt's instructions: acting asks the person in ToolBelt", () => {
+	for (const tool of ["run_action", "fill_form", "read_screen", "show_screen"]) expect(PREAMBLE).toContain(`\`${tool}\``);
+	expect(PREAMBLE).toContain("ask the person in ToolBelt");
+	expect(PREAMBLE).toContain("read-only");
+});
+
+test("a run_action call that runs past a second shows as waiting for the person's approval in ToolBelt", async () => {
+	let release: () => void = () => {};
+	const shown: string[] = [];
+	let waitingSeen = false;
+	const { s } = session(async (a, id) => {
+		a.update(id, { sessionUpdate: "tool_call", toolCallId: "t1", title: "mcp__toolbelt__read_screen", status: "in_progress" });
+		a.update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
+		a.update(id, { sessionUpdate: "tool_call", toolCallId: "t2", title: "mcp__toolbelt__run_action", status: "in_progress", rawInput: { action: "done" } });
+		await new Promise<void>((r) => (release = r));
+		a.update(id, { sessionUpdate: "tool_call_update", toolCallId: "t2", status: "completed", rawOutput: "Done" });
+	}, { changed: () => { shown.push(...s.chat.messages.filter((m) => m.role === "tool").map((m) => m.text)); waitingSeen ||= s.chat.waiting; } });
+	const answered = s.ask("Mark it done");
+	await Bun.sleep(1150);
+	const tools = () => s.chat.messages.filter((m) => m.role === "tool");
+	expect(tools().map((m) => m.text)).toEqual(["done", "Waiting for your approval in ToolBelt…"]);
+	expect(s.chat.waiting).toBe(true);
+	expect(waitingSeen).toBe(true);
+	release();
+	await answered;
+	expect(tools().map((m) => m.text)).toEqual(["done", "done"]);
+	expect(s.chat.waiting).toBe(false);
+	expect(shown).toContain("Waiting for your approval in ToolBelt…");
+});

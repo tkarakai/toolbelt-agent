@@ -1,7 +1,7 @@
 // The floating window, as a pure function of the plugin's state: an ask bar until there's a
 // conversation (or when the person folds it back), a chat panel, and the settings that take over
 // the window from its gear button (and open by themselves on first run).
-import type { Action, Message, Node, Suggestion } from "@toolbelt/sdk";
+import type { Action, ActionDeclaration, FormDeclaration, Message, Node, Suggestion } from "@toolbelt/sdk";
 import type { AgentKind } from "./agents";
 import { connection, connections, type Connection, type Draft } from "./connections";
 import { API_NAMES, autoApi, destination, isLocal, preset, PRESETS, sameModel, type Preset } from "./model-api/config";
@@ -20,6 +20,58 @@ export const SUGGESTIONS: Suggestion[] = [
 ];
 /** How many recent chats the ask bar offers under Continue. */
 export const RECENT = 3;
+
+/**
+ * What each action does, for every action id the window uses (protocol 3). The plugin is
+ * `agent.access: "none"`, so this tells ToolBelt (its resolver and change journal), not agents.
+ * Asking, stopping, testing and using an agent, and talking to the Model API server, reach outside
+ * the plugin (`external`); renaming and pinning chats and saving a setup are `write`; deleting is
+ * `destructive`; moving around the window is `view`.
+ */
+const EFFECTS: Record<string, ActionDeclaration> = {
+	ask: { effect: "external", describe: "Sends the question to the AI agent in use" },
+	...Object.fromEntries(SUGGESTIONS.map((s): [string, ActionDeclaration] => [s.id, { effect: "external", describe: "Sends this question to the AI agent in use" }])),
+	stop: { effect: "external", describe: "Stops the agent's answer" },
+	"new-chat": { effect: "view" },
+	history: { effect: "view" },
+	chat: { effect: "view" },
+	"open-thread": { effect: "view" },
+	collapse: { effect: "view" },
+	expand: { effect: "view" },
+	settings: { effect: "view" },
+	done: { effect: "view" },
+	back: { effect: "view" },
+	"open-agent": { effect: "view" },
+	rename: { effect: "write" },
+	pin: { effect: "write" },
+	unpin: { effect: "write" },
+	"delete-thread": { effect: "destructive" },
+	"clear-threads": { effect: "destructive" },
+	"refresh-models": { effect: "external", describe: "Lists the Model API server's models" },
+	"keep-retry": { effect: "external", describe: "Asks the Model API server's model for a one-word answer" },
+	test: { effect: "external", describe: "Starts the agent and connects it to ToolBelt" },
+	use: { effect: "external", describe: "Starts the agent, saves its setup and makes it the agent in use" },
+	save: { effect: "write" },
+	discard: { effect: "view" },
+	delete: { effect: "destructive" },
+};
+
+/** The window's actions: `EFFECTS`, and each recent chat the ask bar offers (`thread:<id>`). */
+export function actions(s: Pick<ViewState, "settings" | "threads">): Record<string, ActionDeclaration> {
+	return { ...EFFECTS, ...Object.fromEntries(recentThreads(s).map((t): [string, ActionDeclaration] => [`thread:${t.id}`, { effect: "view" }])) };
+}
+
+/** Chats' search and agents' setups are drafts in the window (`view`); the chats settings save as they change. */
+export const FORMS: Record<string, FormDeclaration> = {
+	history: { effect: "view" },
+	conversations: { effect: "write" },
+	agent: { effect: "view" },
+	"model-api": { effect: "view" },
+	"model-api-advanced": { effect: "view" },
+};
+
+/** The recent chats the ask bar offers under Continue. */
+const recentThreads = (s: Pick<ViewState, "settings" | "threads">) => (s.settings.recent ? s.threads.slice(0, RECENT) : []);
 
 /** `guide`: what a failed Model API test was about (`server`, `tools`, `model`, `substituted`), which opens "Before you start". */
 export type TestResult = { state: "running"; use?: boolean } | { state: "ok"; text: string } | { state: "failed"; text: string; guide?: string };
@@ -56,6 +108,8 @@ export type ViewState = {
 	now: number;
 	/** Keeping the Model API agent's local model loaded (when that's on). */
 	keep?: KeepState;
+	/** A ToolBelt call is waiting for the person's approval in ToolBelt. */
+	waiting?: boolean;
 };
 
 const ACTIONS = {
@@ -105,7 +159,7 @@ export function floating(s: ViewState): Node {
 	return {
 		type: "floating",
 		mode: "panel",
-		subtitle: busy ? `${name} · ${s.status === "starting" ? "starting…" : "working…"}` : name,
+		subtitle: busy ? `${name} · ${s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : "working…"}` : name,
 		busy,
 		actions: busy ? [ACTIONS.stop, ACTIONS.settings] : [ACTIONS.newChat, ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.collapse, ACTIONS.settings],
 		children,
@@ -138,7 +192,7 @@ const clock = (at: number) => new Date(at).toLocaleTimeString("en-US", { hour: "
 /** The ask bar's suggestions: recent chats to continue (when the person wants them), then questions to try. */
 export function askSuggestions(s: Pick<ViewState, "settings" | "threads">): Suggestion[] {
 	if (!s.settings.recent || !s.threads.length) return SUGGESTIONS;
-	const recent: Suggestion[] = s.threads.slice(0, RECENT).map((t) => ({ id: `thread:${t.id}`, label: t.title, icon: t.pinned ? "pin" : "message-square", group: "Continue", metaAt: t.updated }));
+	const recent: Suggestion[] = recentThreads(s).map((t) => ({ id: `thread:${t.id}`, label: t.title, icon: t.pinned ? "pin" : "message-square", group: "Continue", metaAt: t.updated }));
 	if (s.threads.length > RECENT) recent.push({ id: "history", label: `All ${s.threads.length} chats…`, icon: "rotate-ccw-clock", group: "Continue" });
 	return [...recent, ...SUGGESTIONS];
 }

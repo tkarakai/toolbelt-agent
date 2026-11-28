@@ -14,9 +14,9 @@ afterEach(async () => {
 });
 
 /** A server and a client talking to it, collecting what it sends. */
-function client(env: Record<string, string>, calls: { name: string; args: unknown }[] = []) {
+function client(env: Record<string, string>, calls: { name: string; args: unknown }[] = [], progress?: string) {
 	const out: any[] = [];
-	const server = new ModelApiServer({ version: "test", env, send: (line) => out.push(JSON.parse(line)), startMcp: () => fakeMcp(calls)() });
+	const server = new ModelApiServer({ version: "test", env, send: (line) => out.push(JSON.parse(line)), startMcp: () => fakeMcp(calls, progress)() });
 	cleanup.push(() => server.close());
 	let id = 0;
 	const request = async (method: string, params: unknown) => {
@@ -384,4 +384,19 @@ describe("probe (the settings' Test)", () => {
 		const r = await client(env(fake.url, { [ENV.preset]: "lmstudio", [ENV.api]: api, [ENV.model]: "qwen3.5-4b-mlx" })).request("_toolbelt/probe", {});
 		expect(r).toMatchObject({ ok: false, reason: "substituted", text: expect.stringContaining('answered with "lfm3-1.7b-mlx@8bit" instead of "qwen3.5-4b-mlx"') });
 	});
+});
+
+test("ToolBelt's progress while a call waits for the person's approval is relayed on the tool call", async () => {
+	const fake = fakeModelServer();
+	cleanup.push(fake.stop);
+	const c = client(env(fake.url, { [ENV.api]: "chat" }), [], "Waiting for your approval in ToolBelt");
+	await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+	const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+	await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "What's due today?" }] });
+	const updates = c.updates().filter((u) => u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update");
+	expect(updates.map((u) => [u.sessionUpdate, u.status, u._meta?.toolbelt?.progress])).toEqual([
+		["tool_call", "in_progress", undefined],
+		["tool_call_update", "in_progress", "Waiting for your approval in ToolBelt"],
+		["tool_call_update", "completed", undefined],
+	]);
 });

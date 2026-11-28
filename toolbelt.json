@@ -5,14 +5,14 @@
   "description": "Ask an AI agent about your tools: an ask bar that grows into a chat over whatever screen you're on. Uses Claude Code, Codex, Gemini CLI or another ACP agent with your own login.",
   "icon": "sparkles",
   "version": "0.4.2",
-  "protocol": 2,
+  "protocol": 3,
   "agent": {
     "access": "none"
   },
   "entry": "index.js",
   "repo": "tkarakai/toolbelt-agent",
   "requires": {
-    "host": ">=0.8.0",
+    "host": ">=0.10.0",
     "bun": ">=1.3.0",
     "platforms": [
       "portable"

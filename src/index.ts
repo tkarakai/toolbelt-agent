@@ -2,7 +2,7 @@
 // another) about the person's tools, through ToolBelt's own MCP server.
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { agentCommand, dataDir, definePlugin, type Context } from "@toolbelt/sdk";
+import { agentCommand, dataDir, definePlugin, PERSON, type Context, type PluginDefinition } from "@toolbelt/sdk";
 import { AGENTS, modelApiCommand, searchPath, which } from "./agents";
 import { connection, resolveConnection, type Draft } from "./connections";
 import { ModelKeeper, NOTIFY_AFTER, type KeepState } from "./keeper";
@@ -10,7 +10,7 @@ import { isLocal, listModels, pingModel, preset, readConfig, type Api, type Conf
 import { AgentSession, PREPARED_AGENT, sweepUnusedSessions, type SessionOptions } from "./session";
 import { customId, exists, findCustom, isCustom, loadSettings, MODEL_API_DEFAULTS, MODEL_API_KEY, SECRET_KEY, saveSettings, secretPrefix, type BuiltInId, type ConnectionId, type ModelApiSettings, type Settings, type Var } from "./settings";
 import { newId, Threads, titleOf, type Keep } from "./threads";
-import { dirty, floating, SUGGESTIONS, type ModelList, type Page, type TestResult } from "./ui";
+import { actions, dirty, floating, FORMS, SUGGESTIONS, type ModelList, type Page, type TestResult } from "./ui";
 
 const data = dataDir();
 let settings: Settings = loadSettings(data);
@@ -164,15 +164,17 @@ function newChat() {
 	void prepare();
 }
 
-function openThread(id: string) {
-	if (session.busy) return;
+/** Continues a saved chat; false when it's gone or an answer is still streaming. */
+function openThread(id: string): boolean {
+	if (session.busy) return false;
 	const saved = threads.load(id);
-	if (!saved) return;
+	if (!saved) return false;
 	persist();
 	session.restore(saved.messages, { sessionId: saved.sessionId, agent: saved.agent });
 	thread = id;
 	collapsed = false;
 	page = { view: "chat" };
+	return true;
 }
 
 function deleteThread(id: string) {
@@ -335,7 +337,16 @@ async function toKeychain(c: Context) {
 	c.toast(`Moved ${names} into your Mac's Keychain`, "success");
 }
 
-definePlugin({
+/** The recent chats' ids last declared (`thread:<id>` actions), so a render can tell they changed. */
+let declared = "";
+
+/**
+ * The plugin; ToolBelt runs it over stdio, tests over the SDK's fake host. The window is the
+ * person's (agents can't reach this plugin), so events from any other instance aren't handled.
+ */
+export const definition: PluginDefinition = {
+	actions: () => actions({ settings, threads: threads.list() }),
+	forms: FORMS,
 	async start(c) {
 		ctx = c;
 		if (c.mode === "active") {
@@ -352,8 +363,14 @@ definePlugin({
 		session.close();
 	},
 	render: {
-		floating: () =>
-			floating({
+		floating: (c) => {
+			// The ask bar offers the recent chats as actions of their own: declare them before they show.
+			const ids = Object.keys(actions({ settings, threads: threads.list() })).join("\n");
+			if (ids !== declared) {
+				declared = ids;
+				c.declare();
+			}
+			return floating({
 				settings,
 				page,
 				collapsed,
@@ -370,9 +387,13 @@ definePlugin({
 				search,
 				now: Date.now(),
 				keep: keeper.state,
-			}),
+				waiting: session.chat.waiting,
+			});
+		},
 	},
-	async onEvent(_surface, name, payload, c) {
+	/** Returns false for an event the window doesn't offer or whose chat or agent has gone. */
+	async onEvent(_surface, name, payload, c, { instance }) {
+		if (instance !== PERSON) return false;
 		const suggestion = SUGGESTIONS.find((s) => s.id === name);
 		if (name === "ask" || suggestion) {
 			collapsed = false;
@@ -382,13 +403,15 @@ definePlugin({
 		else if (name === "new-chat") {
 			newChat();
 			page = { view: "chat" };
-		} else if (name.startsWith("thread:")) openThread(name.slice("thread:".length));
-		else if (name === "history") {
+		} else if (name.startsWith("thread:")) {
+			if (!openThread(name.slice("thread:".length))) return false;
+		} else if (name === "history") {
 			search = "";
 			page = { view: "history" };
 		} else if (name === "chat") page = { view: "chat" };
-		else if (name === "open-thread") openThread(rowId(payload));
-		else if (name === "rename") {
+		else if (name === "open-thread") {
+			if (!openThread(rowId(payload))) return false;
+		} else if (name === "rename") {
 			const title = String((payload as { text?: string })?.text ?? "").replace(/\s+/g, " ").trim();
 			if (title) threads.update(rowId(payload), { title: title.slice(0, 120) });
 		} else if (name === "pin" || name === "unpin") threads.update(rowId(payload), { pinned: name === "pin" });
@@ -451,31 +474,34 @@ definePlugin({
 		else if (name === "keep-retry") keeper.retry();
 		else if (name === "discard") {
 			const id = target(payload);
-			if (id) {
-				drafts.delete(id);
-				delete tests[id];
-				if (!exists(settings, id)) page = { view: "agents" };
-			}
+			if (!id) return false;
+			drafts.delete(id);
+			delete tests[id];
+			if (!exists(settings, id)) page = { view: "agents" };
 		} else if (name === "save") {
 			const id = target(payload);
-			if (id) commit(id);
+			if (!id) return false;
+			commit(id);
 		} else if (name === "delete") {
 			const id = target(payload);
-			if (id && isCustom(id) && id !== settings.active) {
-				drafts.delete(id);
-				delete tests[id];
-				const tested = { ...settings.tested };
-				delete tested[id];
-				save({ ...settings, custom: settings.custom.filter((x) => customId(x.id) !== id), tested });
-				if (page.view === "agent" && page.id === id) page = { view: "agents" };
-			}
+			if (!id || !isCustom(id) || id === settings.active) return false;
+			drafts.delete(id);
+			delete tests[id];
+			const tested = { ...settings.tested };
+			delete tested[id];
+			save({ ...settings, custom: settings.custom.filter((x) => customId(x.id) !== id), tested });
+			if (page.view === "agent" && page.id === id) page = { view: "agents" };
 		} else if (name === "test") {
 			const id = target(payload);
-			if (id) await start(id, false);
+			if (!id) return false;
+			await start(id, false);
 		} else if (name === "use") {
 			const id = target(payload);
-			if (id) await use(id);
-		}
+			if (!id) return false;
+			await use(id);
+		} else return false;
 		c.invalidate("floating");
 	},
-});
+};
+
+if (import.meta.main) definePlugin(definition);

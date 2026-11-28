@@ -9,9 +9,21 @@ approvals and audit log.
 
 Toolbelt launches the bundled `index.js` with Bun. The plugin uses the public `@toolbelt/sdk`
 package over JSON lines on stdin/stdout; stderr is diagnostic output (agent stderr is relayed to it
-prefixed `[agent]`). The manifest declares `floating` (shortcut K), no screens, capabilities
-`ui.floating`, `ui.collapsible-cards` and `secrets` (Toolbelt 0.8.0, SDK 0.6.0), and
+prefixed `[agent]`). The manifest declares protocol 3 (ToolBelt 0.10.0, SDK 0.7.0), `floating`
+(shortcut K), no screens, capabilities `ui.floating`, `ui.collapsible-cards` and `secrets`, and
 `agent.access: "none"`: agents never read the chat itself.
+
+`src/index.ts` exports the plugin `definition` and runs it when it's the entry (`import.meta.main`),
+so tests run it through the SDK's `fakeHost`. Every action id the window uses is declared with its
+effect (`actions()` and `FORMS` in `src/ui.ts`): asking (`ask`, `suggest:*`), `stop`, `test`,
+`use`, `refresh-models` and `keep-retry` reach outside the plugin (`external`); `rename`, `pin`,
+`unpin` and `save` are `write`; `delete-thread`, `clear-threads` and `delete` are `destructive`;
+the rest move around the window (`view`). The ask bar's recent chats are actions of their own
+(`thread:<id>`): the render re-declares them (`ctx.declare()`) before a tree that offers a
+different set. Forms: `conversations` saves as it changes (`write`); `history`, `agent`,
+`model-api` and `model-api-advanced` are drafts (`view`). The window is the person's: `onEvent`
+answers events from any other instance, unknown events, and events whose chat or agent has gone
+as not handled (`false`).
 
 The only surface is `floating`. `src/ui.ts` renders it as a pure function of the state:
 
@@ -116,7 +128,9 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **M
     turns off `loadSession`.
   - The only tools are ToolBelt's MCP tools, through a small stdio MCP client (`mcp.ts`) started
     from the command in `session/new`. The MCP server gets the plugin's environment without the
-    `TOOLBELT_MODEL_API_*` variables.
+    `TOOLBELT_MODEL_API_*` variables. Each call asks for progress (`_meta.progressToken`);
+    ToolBelt's progress while the call waits for the person's approval is reported as a
+    `tool_call_update` with `_meta.toolbelt.progress`.
   - The system prompt is ToolBelt's MCP instructions and the person's instructions, the same for
     every chat so the server's prompt cache serves it (and the tools after it) to each new chat.
     Nothing time-dependent goes in it: each message carries when it was sent (`sentAt`). The
@@ -206,8 +220,21 @@ ignored (agents that log to stdout).
   "(Sent Friday, November 27, 2026 at 2:03 PM, Europe/Budapest.)"), since a chat can be picked up
   again days later.
 - Permission requests are allowed (`allow_once`) only for Toolbelt's MCP tools
-  (`mcp__toolbelt__<tool>` or `toolbelt.<tool>`) and refused otherwise, with a line in the chat.
-  Toolbelt's own access levels and view grants still apply to the allowed ones.
+  (`mcp__toolbelt__<tool>` or `toolbelt.<tool>`, any tool name: `run_action` and `fill_form`
+  included) and refused otherwise, with a line in the chat. Toolbelt's own access levels, grants
+  and approvals still apply to the allowed ones.
+- `PREAMBLE` agrees with ToolBelt's MCP server instructions: it lists the reading tools,
+  `run_action` and `fill_form`, says that changes ask the person in ToolBelt and wait up to a
+  minute, to make them only when the person asked or agreed and never to retry a refusal, and that
+  other plugins are read-only.
+- **Waiting for an approval.** ToolBelt draws its approval dialog over the floating window; the
+  plugin never draws one. While a ToolBelt call waits for the person, its tool row says "Waiting
+  for your approval in ToolBelt…" and the panel's subtitle "<agent> · waiting for your
+  approval…" (`Chat.waiting`). An agent that relays ToolBelt's MCP progress sets it at once
+  (`_meta.toolbelt.progress` on a tool call update: the Model API agent does). For other agents
+  (ACP has no progress update for a tool call), a `run_action` or `fill_form` call (`APPROVAL_TOOLS`)
+  still running after `WAIT_MS` (1 s) is marked waiting. It clears when the call settles or the
+  answer ends.
 - A new chat, another agent or another custom command closes the agent; the next question starts
   it again. An agent that exits mid-answer leaves the reason in the chat.
 
@@ -279,8 +306,11 @@ older versions ignore it. Keychain items (Toolbelt's, per plugin): `model-api/ke
 `test/fake-agent.ts` is an in-memory ACP agent with scripted turns. Tests cover the client
 (capabilities offered, refused methods, permission answers, errors, a vanishing agent), the chat
 model, agent lookup and command parsing, the session (MCP server and isolation, the preamble,
-refused tools, problems, stop, test starts) and every view, validated against the SDK's tree
-schema, and settings loading (the first version's file, bad values, the mirrored fields).
+refused tools and allowed acting tools, the preamble, the approval wait, problems, stop, test
+starts) and every view, validated against the SDK's tree schema, and settings loading (the first
+version's file, bad values, the mirrored fields). `test/protocol.test.ts` runs the plugin in probe
+mode through the SDK's `fakeHost`: every page renders with declared ids only, recent chats are
+declared before they show, and events return results.
 `scripts/verify-package.ts` runs the built archive like Toolbelt does: the first-run agents list,
 adding a custom agent and switching to it (a tiny stdio ACP agent that only opens sessions), the
 ask bar, a question whose chat is saved, the bundled Model API agent answering `initialize` and

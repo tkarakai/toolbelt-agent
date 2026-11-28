@@ -2,7 +2,8 @@
 
 Ask an AI agent about your tools from inside [Toolbelt](https://github.com/tkarakai/toolbelt): a
 floating ask bar that grows into a chat over whatever screen you're on. The agent reads your
-Toolbelt screens through Toolbelt's own MCP server and, when you allow it, shows you what it found.
+Toolbelt screens through Toolbelt's own MCP server and, when you allow it, shows you what it found
+and acts in the plugins you let agents act on.
 
 It's a *floating plugin*: it has no screen of its own, only a window you move, resize and
 minimize into its item at the bottom of Toolbelt's sidebar. The window doesn't block the screen
@@ -12,9 +13,9 @@ behind it, so you keep working while you talk to the agent.
 
 1. In Toolbelt's plugin manager, enter `tkarakai/toolbelt-agent`, review the release and publisher,
    and approve execution. Plugin code runs with your user privileges; process isolation is not a
-   security sandbox. Requires Toolbelt 0.8.0 or later.
+   security sandbox. Requires Toolbelt 0.10.0 or later.
 2. Turn on **Settings → Agents → Let agents use ToolBelt**, and choose there which plugins agents
-   may read.
+   may read and which they may act on.
 3. Press **⌘K** (or click **Agent** at the bottom of the sidebar). The first time, the window opens
    on its list of agents: pick one and **Use** it:
 
@@ -35,7 +36,9 @@ behind it, so you keep working while you talk to the agent.
    (add as many custom ACP agents as you like): [docs/other-agents.md](docs/other-agents.md).
 4. Ask. The bar grows into a chat. The agent reads screens on its own; the first time it wants to
    change what you see (say, filter OnTrack to overdue tasks), Toolbelt asks you, and its "Shown by"
-   note offers Restore.
+   note offers Restore. When you ask it to change something in a plugin you let agents act on (mark
+   a task done, say), Toolbelt asks you in its own dialog, over this window; the chat shows
+   "Waiting for your approval in ToolBelt" on that step until you answer.
 
 In the window: **↵** asks, **esc** minimizes it into the sidebar, the title bar's buttons start a
 new chat, open your saved chats, fold it back into the ask bar, stop an answer and open the
@@ -47,7 +50,8 @@ item spins while the agent works and shows a dot when it answers while minimized
 ## What the agent can do
 
 Only what Toolbelt's agent interface allows: read the screens of the plugins you let agents read,
-search them, and show you a screen once you approve. It runs in an empty folder, gets no file or
+search them, show you a screen once you approve, and in the plugins you let agents act on, run
+their actions and fill their forms, asking you in Toolbelt first. It runs in an empty folder, gets no file or
 terminal access from the chat, and any request to use another tool is refused (the chat says so).
 For Claude Code, the session also starts without Claude Code's own tools, settings and MCP servers.
 

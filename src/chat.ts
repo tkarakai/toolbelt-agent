@@ -8,14 +8,28 @@ import type { SessionUpdate, ToolCall } from "./acp";
 export const VISIBLE_MESSAGES = 80;
 const DETAIL_LIMIT = 4000;
 
+/** What a tool call shows while ToolBelt waits for the person to answer its approval dialog. */
+export const WAITING = "Waiting for your approval in ToolBelt";
+/** ToolBelt's tools that may ask the person first (a change, or something outside ToolBelt). */
+export const APPROVAL_TOOLS = new Set(["run_action", "fill_form"]);
+
+/** The waiting message an update relays from ToolBelt's MCP progress (`_meta.toolbelt.progress`), if any. */
+function progressOf(update: unknown): string | null {
+	const p = (update as { _meta?: { toolbelt?: { progress?: unknown } } })?._meta?.toolbelt?.progress;
+	return typeof p === "string" && p.trim() ? p.trim().slice(0, 200) : null;
+}
+
 export class Chat {
 	readonly messages: Message[];
 	/** A chat to continue, with its saved messages. */
 	constructor(messages: Message[] = []) {
 		this.messages = messages.map((m) => ({ ...m, ...(m.tool ? { tool: { ...m.tool } } : {}) }));
 	}
-	/** Tool call id → its message and what's known about the call so far. */
-	private tools = new Map<string, { message: Message; call: ToolCall }>();
+	/**
+	 * Tool call id → its message, what's known about the call so far, and, while ToolBelt waits for
+	 * the person's approval, what to show instead of "running…".
+	 */
+	private tools = new Map<string, { message: Message; call: ToolCall; waiting?: string }>();
 	/** The answer being streamed, if any. */
 	private answer: Message | null = null;
 
@@ -45,8 +59,9 @@ export class Chat {
 			case "tool_call": {
 				const call = update as unknown as ToolCall;
 				this.answer = null;
-				const message: Message = { role: "tool", text: summary(call), tool: { name: toolName(call), ...detail(call) } };
-				this.tools.set(call.toolCallId, { message, call: { ...call } });
+				const waiting = progressOf(update) ?? undefined;
+				const message: Message = { role: "tool", text: summary(call, waiting), tool: { name: toolName(call), ...detail(call) } };
+				this.tools.set(call.toolCallId, { message, call: { ...call }, ...(waiting ? { waiting } : {}) });
 				this.messages.push(message);
 				return true;
 			}
@@ -55,7 +70,8 @@ export class Chat {
 				const known = this.tools.get(call.toolCallId);
 				if (!known) return false;
 				known.call = { ...known.call, ...strip(call) };
-				known.message.text = summary(known.call);
+				known.waiting = settled(known.call) ? undefined : (progressOf(update) ?? known.waiting);
+				known.message.text = summary(known.call, known.waiting);
 				known.message.tool = { name: toolName(known.call), ...detail(known.call) };
 				return true;
 			}
@@ -64,9 +80,33 @@ export class Chat {
 		}
 	}
 
-	/** The answer is complete: the next chunk starts a new message. */
+	/** The answer is complete: the next chunk starts a new message. Nothing waits any more. */
 	settle() {
 		this.answer = null;
+		for (const known of this.tools.values()) {
+			if (!known.waiting) continue;
+			known.waiting = undefined;
+			known.message.text = summary(known.call);
+		}
+	}
+
+	/**
+	 * A ToolBelt call that may need the person's approval (`APPROVAL_TOOLS`) is still running:
+	 * for agents that don't relay ToolBelt's progress, it shows as waiting for their approval.
+	 * Returns whether anything visible changed.
+	 */
+	markWaiting(toolCallId: string): boolean {
+		const known = this.tools.get(toolCallId);
+		if (!known || known.waiting || settled(known.call) || !APPROVAL_TOOLS.has(toolName(known.call))) return false;
+		known.waiting = WAITING;
+		known.message.text = summary(known.call, known.waiting);
+		return true;
+	}
+
+	/** Whether a tool call is waiting for the person's approval in ToolBelt. */
+	get waiting(): boolean {
+		for (const known of this.tools.values()) if (known.waiting) return true;
+		return false;
 	}
 
 	/** What to render: the most recent messages, with a note for the rest. */
@@ -125,13 +165,15 @@ export function toolName(call: Partial<ToolCall>): string {
 	return raw.replace(/^mcp__toolbelt__/, "").replace(/^toolbelt[.:/]/, "");
 }
 
-function summary(call: Partial<ToolCall>): string {
+const settled = (call: Partial<ToolCall>) => call.status === "completed" || call.status === "failed";
+
+function summary(call: Partial<ToolCall>, waiting?: string): string {
 	const parts: string[] = [];
 	const title = call.title && call.title !== call.name ? call.title.replace(/^mcp__toolbelt__/, "") : "";
 	if (title && title !== toolName(call)) parts.push(title);
 	if (call.status === "failed") parts.push("failed");
 	else if (call.status === "completed") parts.push("done");
-	else parts.push("running…");
+	else parts.push(waiting ? `${waiting.replace(/[.…]+$/, "")}…` : "running…");
 	return parts.join(" · ");
 }
 
