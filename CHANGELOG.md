@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.5.0 — 2026-11-28
 - Requires ToolBelt 0.10.0 or newer (plugin protocol 3, public SDK 0.7.0).
 - **Agents can act, asking you first.** In plugins you let agents act on (Settings → Agents), the agent can now run actions and fill forms through ToolBelt's new `run_action` and `fill_form` tools, which the plugin allows like ToolBelt's other tools. ToolBelt asks you in its own dialog, drawn over the floating window, before anything changes. The agent is told so: it makes changes only when you asked for them or agreed, says what it's about to do, and doesn't retry what you refused. Elsewhere it stays read-only and says what you can do instead.
 - **"Waiting for your approval in ToolBelt."** While ToolBelt waits for your answer to an agent's request, the step in the chat says so, and so does the window's title. With Model API it shows as soon as ToolBelt asks; with other agents, once an action or form step has waited about a second.

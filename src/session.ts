@@ -11,7 +11,7 @@ import { APPROVAL_TOOLS, Chat, toolName } from "./chat";
 export type Status = "idle" | "starting" | "working";
 export type Problem = { text: string; install?: string; settings?: boolean };
 
-export const CLIENT = { name: "toolbelt-agent", title: "ToolBelt Agent", version: "0.4.2" };
+export const CLIENT = { name: "toolbelt-agent", title: "ToolBelt Agent", version: "0.5.0" };
 
 /**
  * What the agent is told before the person's first question. It agrees with ToolBelt's own MCP
