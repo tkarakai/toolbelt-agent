@@ -51,6 +51,8 @@ export type TalkOptions = {
 	changed: () => void;
 	/** The voice settings changed (only answer me, after enrolling). */
 	saveVoice: (next: VoiceSettings) => void;
+	/** The conversation went quiet after an answer was spoken: nobody is waiting. */
+	idle?: () => void;
 	/** Plugin ids → names, for "Checking OnTrack." */
 	names?: () => Record<string, string>;
 	log?: (line: string) => void;
@@ -71,6 +73,11 @@ export class Talk {
 	private told = new Set<string>();
 
 	constructor(private readonly o: TalkOptions) {}
+
+	/** The voice is answering: thinking, speaking or waiting for the person (the agent isn't idle). */
+	get speaking() {
+		return !!this.live && !!this.view.state && this.view.state !== "listening" && this.view.state !== "holding";
+	}
 
 	/** The chat composer's voice, when voice is on and ToolBelt takes it. */
 	composer(ctx: Context | undefined): ComposerVoice | undefined {
@@ -218,12 +225,16 @@ export class Talk {
 		const ctx = this.ctx;
 		if (!ctx || this.live?.session !== session) return;
 		switch (m.type) {
-			case "state":
+			case "state": {
+				const was = this.view.state;
 				this.view = { ...this.view, state: m.state, words: m.words, hint: m.hint };
+				// Back to listening after an answer was spoken: the agent can tidy up now.
+				if (m.state === "listening" && (was === "speaking" || was === "thinking" || was === "waiting")) this.o.idle?.();
 				if (!m.words) delete this.view.words;
 				if (!m.hint) delete this.view.hint;
 				this.o.changed();
 				break;
+			}
 			case "play":
 				ctx.voice.play(session, m.clip, m.pcm, { rate: m.rate, last: m.last });
 				break;
@@ -302,6 +313,9 @@ export class Talk {
 				const input = (u as { rawInput?: { plugin?: unknown } }).rawInput;
 				push({ kind: "tool", ...(typeof input?.plugin === "string" ? { plugin: input.plugin } : {}) });
 			}
+			// The agent summarizes the chat before it can answer.
+			const compacting = (u as { _meta?: { toolbelt?: { compacting?: unknown } } })._meta?.toolbelt?.compacting;
+			if (typeof compacting === "boolean") push({ kind: "catching-up", on: compacting });
 		});
 		const stop = () => session.stop();
 		o.signal.addEventListener("abort", stop);

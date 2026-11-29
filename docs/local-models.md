@@ -56,6 +56,19 @@ It only ever connects to the address you give it, and ToolBelt's own MCP server.
 chats with an extra request or send a long system prompt of its own, which is why it answers about
 twice as fast as Claude Code on the same model.
 
+### Long chats
+
+A chat that outgrows the context is summarized: older messages become a short summary. Model API
+does it when you're not waiting: a moment after an answer (or after a spoken answer has finished),
+once a chat fills half the context. Then it sends the server one tiny request with the shortened
+chat, so the next question doesn't wait for the server to read it. Screen reads the agent repeated
+within one question are left out of its requests, so chats grow more slowly. If a chat outgrows
+three quarters of the context within one answer, the answer waits for a summary, and the chat's
+title (or the voice) says it's catching up.
+
+A summary takes about 5–7 s with a 27B model on oMLX. **Model for summaries** (Advanced) can name
+a smaller model on the same server to make it quicker; it has to be loaded, so pin it too.
+
 ### Keeping the model loaded
 
 A local server unloads a model when it runs short of memory, after it's been idle a while (Ollama's

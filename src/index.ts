@@ -149,11 +149,25 @@ function persist() {
 	thread = id;
 }
 
+/**
+ * Tells the agent nobody is waiting, a moment after an answer (and, when talking, once the voice has
+ * finished speaking): the Model API agent summarizes a long chat then, not while a question waits.
+ */
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleIdle(ms = 1500) {
+	if (idleTimer) clearTimeout(idleTimer);
+	idleTimer = setTimeout(() => {
+		idleTimer = null;
+		if (!session.busy && !talk.speaking) void session.idle();
+	}, ms);
+}
+
 async function ask(text: string, spoken = false) {
 	const answered = session.ask(text, { spoken });
 	persist();
 	await answered;
 	persist();
+	scheduleIdle();
 	// The model just answered: it's loaded, so a keeper backing off can check again now.
 	if (!session.problem && keeper.state.state === "failed") keeper.retry();
 	ctx?.invalidate("floating");
@@ -188,6 +202,7 @@ const talk = new Talk({
 		return ask(text, true);
 	},
 	changed,
+	idle: () => scheduleIdle(500),
 	saveVoice: (voice) => save({ ...settings, voice }),
 	log: (line) => console.error(`[agent] ${line}`),
 });
@@ -443,6 +458,7 @@ export const definition: PluginDefinition = {
 				now: Date.now(),
 				keep: keeper.state,
 				waiting: session.chat.waiting,
+				compacting: session.compacting,
 				...(c.capabilities.has("ui.voice") ? { voice: { composer: talk.composer(c), models: speechModels, hasVoiceprint: talk.hasVoiceprint, enroll: { composer: talk.enrollComposer(), step: talk.enrollStep() } } } : {}),
 			});
 		},

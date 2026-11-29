@@ -58,7 +58,7 @@ export const ENGINE_DEFAULTS: EngineConfig = {
 };
 
 /** What the answer stream says: text to speak as it's written, a tool starting, or an approval being waited for. */
-export type AnswerEvent = { kind: "text"; text: string } | { kind: "tool"; plugin?: string } | { kind: "waiting"; on: boolean };
+export type AnswerEvent = { kind: "text"; text: string } | { kind: "tool"; plugin?: string } | { kind: "waiting"; on: boolean } | { kind: "catching-up"; on: boolean };
 /** Answers a turn; aborting `signal` stops it. `continues`: this text joins the last turn's (whose answer was dropped). */
 export type Answerer = (text: string, o: { signal: AbortSignal; continues: boolean }) => AsyncIterable<AnswerEvent>;
 
@@ -146,6 +146,8 @@ export const ACKS = ["One sec.", "Give me a sec.", "Let me check.", "On it.", "J
 export const STILL = ["Still on it.", "Still working on it.", "Almost there.", "Hang on, still working.", "Bear with me, nearly done.", "Still going.", "Just a little longer."];
 /** When ToolBelt waits for the person to allow something on a screen. */
 export const WAITING = ["I need your OK on the screen.", "Tap Allow on the screen when you're ready.", "Waiting for your OK on the screen.", "Could you allow that on the screen?"];
+/** When the agent has to summarize the conversation before it can answer (it takes a while). */
+export const CATCHING_UP = ["Give me a moment, I'm catching up on our conversation.", "One moment, I'm going over our conversation so far.", "Bear with me, I'm tidying up my notes on this chat.", "Just a moment, I'm catching up on what we've covered."];
 /** "Are you there?" while nothing is going on. */
 export const HERE = ["I'm here.", "Yes, I'm listening.", "I'm here, go ahead.", "Still here."];
 /** A request while the agent is in the middle of acting: it's done next. */
@@ -171,6 +173,7 @@ export class VoiceEngine {
 	private words: string | undefined;
 	private holding = false;
 	private waiting = false;
+	private catchingUp = false;
 	private shown = "";
 	/** Turns the voice check refused, for "That was me". */
 	private refused = new Map<number, { text: string; audio: Float32Array; endClock: number }>();
@@ -302,7 +305,7 @@ export class VoiceEngine {
 		else if (this.outstanding.size) state = "speaking";
 		else if (this.busy) state = "thinking";
 		else state = "listening";
-		const hint = state === "waiting" ? "Tap Allow or Deny" : undefined;
+		const hint = state === "waiting" ? "Tap Allow or Deny" : state === "thinking" && this.catchingUp ? "Catching up on the conversation…" : undefined;
 		const words = this.detector.active || this.holding ? this.words : undefined;
 		const next = { type: "state" as const, state, ...(words ? { words } : {}), ...(hint ? { hint } : {}) };
 		const key = JSON.stringify(next);
@@ -545,6 +548,13 @@ export class VoiceEngine {
 				} else if (e.kind === "tool") {
 					live.acting = true;
 					if (this.config.ack && !said) say(this.pick(ACKS), true);
+				} else if (e.kind === "catching-up") {
+					if (e.on && !this.catchingUp) {
+						say(this.pick(CATCHING_UP), true);
+						stills = 1; // it said why it's quiet: the next reminder waits the longer interval
+					}
+					this.catchingUp = e.on;
+					this.show();
 				} else if (e.kind === "waiting") {
 					this.waiting = e.on;
 					if (e.on) {
@@ -566,6 +576,7 @@ export class VoiceEngine {
 			answered = true;
 			clearInterval(still);
 			this.waiting = false;
+			this.catchingUp = false;
 			(wake as (() => void) | null)?.();
 		}
 		await voice;

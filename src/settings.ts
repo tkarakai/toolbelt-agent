@@ -40,8 +40,10 @@ export type ModelApiSettings = {
 	extra: string;
 	/** "on": keep a local model loaded while ToolBelt runs (see keeper.ts). Not passed to the agent. */
 	keepLoaded: string;
+	/** The model that writes long chats' summaries ("" for the chat's own model). */
+	summaryModel: string;
 };
-export const MODEL_API_DEFAULTS: ModelApiSettings = { preset: "omlx", url: "", api: "auto", model: "", thinking: "off", maxOutput: "", context: "", maxSteps: "", instructions: "", extra: "", keepLoaded: "" };
+export const MODEL_API_DEFAULTS: ModelApiSettings = { preset: "omlx", url: "", api: "auto", model: "", thinking: "off", maxOutput: "", context: "", maxSteps: "", instructions: "", extra: "", keepLoaded: "", summaryModel: "" };
 /** The Model API agent's key, in the Keychain. */
 export const MODEL_API_KEY = "model-api/key";
 

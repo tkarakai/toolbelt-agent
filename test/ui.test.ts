@@ -321,3 +321,8 @@ test("enrolling: one sentence at a time on a strip-only composer", () => {
 	expect(composerOf(t)).toMatchObject({ id: "enroll", voice: { only: true, state: "listening" } });
 	expect(t.children.find((c) => c.type === "markdown")).toMatchObject({ text: expect.stringContaining("Homebrew") });
 });
+
+test("the chat's title says when the agent is catching up on the conversation", () => {
+	const t = view({ status: "working", compacting: true, messages: [{ role: "user", text: "hi" }] });
+	expect(t.subtitle).toBe("Claude Code · catching up on the conversation…");
+});

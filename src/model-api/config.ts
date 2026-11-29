@@ -69,6 +69,8 @@ export type Config = {
 	extra: Record<string, unknown>;
 	/** Where chats are kept so they can be reopened; none keeps them in memory only. */
 	state: string | null;
+	/** The model that writes a long chat's summary ("" for the chat's own model): a small one makes it quicker. */
+	summaryModel: string;
 };
 
 export const ENV = {
@@ -84,6 +86,7 @@ export const ENV = {
 	instructions: "TOOLBELT_MODEL_API_INSTRUCTIONS",
 	extra: "TOOLBELT_MODEL_API_EXTRA",
 	state: "TOOLBELT_MODEL_API_STATE",
+	summaryModel: "TOOLBELT_MODEL_API_SUMMARY_MODEL",
 } as const;
 
 /** Body fields the extra fields can't set: they'd replace what the agent sends. */
@@ -116,6 +119,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
 		instructions: env[ENV.instructions]?.trim() ?? "",
 		extra: extraFields(env[ENV.extra]),
 		state: env[ENV.state]?.trim() || null,
+		summaryModel: env[ENV.summaryModel]?.trim() ?? "",
 	};
 }
 

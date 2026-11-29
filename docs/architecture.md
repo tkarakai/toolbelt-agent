@@ -111,6 +111,7 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **M
   - `MAX_OUTPUT`, `CONTEXT` and `MAX_STEPS`;
   - `INSTRUCTIONS`: appended to the system prompt;
   - `EXTRA`: a JSON object added to request bodies, which can't set the model, messages or tools;
+  - `SUMMARY_MODEL`: the model that writes long chats' summaries ("" for the chat's own);
   - `STATE`: where chats are kept.
 
   `modelApi.keepLoaded` (below) stays in the plugin and isn't passed to the agent.
@@ -150,6 +151,32 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **M
     checked.
 - **ACP** (`server.ts`) offers `initialize`, `session/new`, `session/load` (which replays the user
   and agent messages), `session/prompt` and `session/cancel`. It never asks the client anything.
+- **Long chats** (`context.ts`, hooks installed with the tools). The aim is that a summary never
+  happens while the person waits, and costs little when it does:
+  - *Superseded screen reads* (`pruneStaleReads`, a `beforeRequest` hook): a request leaves out a
+    `read_screen` result that a later read of the same plugin, screen and copy replaced within the
+    same turn. Only within a turn, because the choice never changes afterwards: leaving a read out
+    changes the prompt from there on, and the server would work through everything after it again.
+    The stored history keeps every read.
+  - *Idle summaries* (`_toolbelt/idle`, an ACP extension method; `ModelApiAgent.idle`): the plugin
+    calls it a moment after an answer (and, while talking, once the voice has finished speaking).
+    When the last request's size (its usage) is past `IDLE_SUMMARY_SHARE` (half the context), the
+    agent asks pi-durable for a manual compaction, waits for it to be placed, then warms the cache.
+    Automatic compaction runs only at the blocking threshold (`compactionSettings`: `reserveTokens` a
+    quarter of the context, no background compaction), a safety net for a chat that grows within one
+    answer.
+  - *Short summaries* (a `beforeCompact` hook, `summarize`): at most `SUMMARY_TOKENS` (600) from a
+    plain transcript of the leaner context (`transcript`: tool results cut to 600 characters,
+    thinking left out) with `SUMMARY_PROMPT`, by `SUMMARY_MODEL` when set. A failure lets pi-durable
+    write its own. About 5–7 s with Qwen 3.8 27B, against about 30 s before.
+  - *Warming the cache* (`warm`, local servers): a throwaway fork of the chat at its newest entry
+    submits one input; a `beforeProviderRequest` hook (`warmUp`) asks for a single token and, over
+    Chat Completions, leaves that input out, so the request ends with the last answer and the next
+    question extends it. oMLX reuses the cache of a prompt a later one extends (measured 11 of 11),
+    and only sometimes of one that merely shares a beginning. The fork is never shown.
+  - *Saying so* (`live`): while a compaction the answer waits for runs (`pi.live.compactions` with
+    `blocking`), the agent reports `agent_thought_chunk` with `_meta.toolbelt.compacting` true, and
+    false after. The plugin shows "catching up on the conversation…" and the voice says so.
 - **Probe** (`_toolbelt/probe`, an ACP extension method): one request with a single `ping` tool,
   answering `{ ok, text }` or `{ ok: false, reason, text }` with `reason` `server` (unreachable,
   refused key, unknown model), `tools` (answered without calling it), `model` or `substituted`

@@ -73,6 +73,9 @@ export class ModelApiServer {
 			// The settings' Test: one request with a `ping` tool (an ACP extension method).
 			case "_toolbelt/probe":
 				return this.ensure().probe();
+			// The person isn't waiting: summarize a long chat now and warm the cache (an ACP extension method).
+			case "_toolbelt/idle":
+				return this.ensure().idle(String(params.sessionId));
 			case "session/prompt": {
 				const text = ((params.prompt ?? []) as { type: string; text?: string }[])
 					.filter((b) => b.type === "text")

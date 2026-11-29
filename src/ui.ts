@@ -132,6 +132,8 @@ export type ViewState = {
 	keep?: KeepState;
 	/** A ToolBelt call is waiting for the person's approval in ToolBelt. */
 	waiting?: boolean;
+	/** The agent is summarizing the chat before it answers. */
+	compacting?: boolean;
 	voice?: VoiceView;
 };
 
@@ -185,7 +187,7 @@ export function floating(s: ViewState): Node {
 	return {
 		type: "floating",
 		mode: "panel",
-		subtitle: busy ? `${name} · ${s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : "working…"}` : name,
+		subtitle: busy ? `${name} · ${s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : s.compacting ? "catching up on the conversation…" : "working…"}` : name,
 		busy,
 		actions: busy ? [ACTIONS.stop, ACTIONS.settings] : [ACTIONS.newChat, ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.collapse, ACTIONS.settings],
 		children,
@@ -510,6 +512,16 @@ function modelApiView(s: ViewState, m: ModelApiSettings): Node[] {
 						{ type: "text", id: "maxOutput", label: "Max answer length", value: m.maxOutput, placeholder: "4096", description: "Tokens per answer. Limits cost on a paid server." },
 						{ type: "text", id: "context", label: "Context size", value: m.context, placeholder: String(p.context), description: "The model's context window in tokens, so long chats are shortened in time." },
 						{ type: "text", id: "maxSteps", label: "Tool steps per answer", value: m.maxSteps, placeholder: "12", description: "Stops a confused model from looping." },
+						{
+							type: "combobox",
+							id: "summaryModel",
+							label: "Model for summaries",
+							value: m.summaryModel,
+							options: [{ value: "", label: "The chat's own model" }, ...(s.models?.state === "ok" ? s.models.list.filter((x) => x.id !== m.model).map((x) => ({ value: x.id, label: x.id })) : [])],
+							freeform: true,
+							placeholder: "The chat's own model",
+							description: "Long chats are summarized when you're not waiting. A small, fast model on the same server makes it quicker.",
+						},
 						{ type: "textarea", id: "instructions", label: "Extra instructions", value: m.instructions, placeholder: "Answer in Hungarian.", rows: 2, description: "Added after ToolBelt's own." },
 						{ type: "textarea", id: "extra", label: "Extra request fields", value: m.extra, placeholder: '{"top_k": 20}', rows: 2, description: "A JSON object added to every request, for server-specific options. It can't set the model, messages or tools." },
 					],

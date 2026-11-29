@@ -1,7 +1,7 @@
 // The voice engine with stand-ins for the models: loud audio is speech, the turn model says
 // "finished", speech-to-text returns the scripted words, speaking produces 0.1 s per phrase.
 import { describe, expect, test } from "bun:test";
-import { ACKS, HERE, QUEUED, STILL, VoiceEngine, WAITING, type AnswerEvent, type EngineConfig, type EngineOut } from "../src/voice/engine";
+import { ACKS, CATCHING_UP, HERE, QUEUED, STILL, VoiceEngine, WAITING, type AnswerEvent, type EngineConfig, type EngineOut } from "../src/voice/engine";
 
 const RATE = 16000;
 const loud = (s: number) => new Float32Array(Math.round(s * RATE)).fill(0.5);
@@ -197,6 +197,15 @@ describe("the voice engine", () => {
 		h.advance(5000);
 		await h.feed(concat(loud(0.5), quiet(0.6)));
 		expect(types(h.out)).toContain("cut");
+		h.engine.close();
+	});
+
+	test("when the agent must summarize the chat first, it says it's catching up, and the strip says so", async () => {
+		const h = harness({ said: ["And what about Friday?"], answer: () => [{ kind: "catching-up", on: true }, { kind: "catching-up", on: false }, { kind: "text", text: "Friday has two tasks." }] });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		expect(CATCHING_UP).toContain(h.spoken[0]!);
+		expect(h.out.some((m) => m.type === "state" && m.hint === "Catching up on the conversation…")).toBe(true);
+		expect(h.spoken.at(-1)).toBe("Friday has two tasks.");
 		h.engine.close();
 	});
 

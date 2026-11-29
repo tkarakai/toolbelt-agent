@@ -90,6 +90,8 @@ export class AgentSession {
 	/** Counts closes, so a prepare that something else overtook (a new chat, a saved one) gives up. */
 	private epoch = 0;
 
+	/** The Model API agent is summarizing the chat and the answer waits for it (`_meta.toolbelt.compacting`). */
+	compacting = false;
 	/** Who else hears the session's updates (voice speaks the answer as it streams). */
 	private listeners = new Set<(update: SessionUpdate) => void>();
 
@@ -132,6 +134,7 @@ export class AgentSession {
 			this.chat.settle();
 			this.problem ??= describe(e);
 		} finally {
+			this.compacting = false;
 			this.status = "idle";
 			this.o.changed();
 		}
@@ -184,6 +187,16 @@ export class AgentSession {
 	async unprepare() {
 		await this.preparing;
 		if (this.unused && !this.busy && !this.chat.messages.length) this.close();
+	}
+
+	/**
+	 * The person isn't waiting for anything: the Model API agent summarizes a long chat now and warms
+	 * its server's cache, instead of while the next question waits (`_toolbelt/idle`). Others ignore it.
+	 */
+	async idle(): Promise<void> {
+		if (this.agentId !== PREPARED_AGENT || this.busy || !this.client || !this.sessionId || this.unused) return;
+		const r = await this.client.ext<{ summarized?: boolean; ms?: number; warmed?: boolean; tokens?: number }>("_toolbelt/idle", { sessionId: this.sessionId }).catch((e) => (this.o.log?.(`idle: ${(e as Error).message}`), null));
+		if (r?.summarized) this.o.log?.(`summarized the chat (${r.tokens} tokens) in ${((r.ms ?? 0) / 1000).toFixed(1)} s${r.warmed ? ", cache warmed" : ""}`);
 	}
 
 	/** Stops the answer being written. */
@@ -269,6 +282,11 @@ export class AgentSession {
 			update: (sessionId, update) => {
 				if (this.loading || sessionId !== this.sessionId) return;
 				if (this.chat.apply(update)) this.o.changed();
+				const compacting = (update as { _meta?: { toolbelt?: { compacting?: unknown } } })._meta?.toolbelt?.compacting;
+				if (typeof compacting === "boolean" && compacting !== this.compacting) {
+					this.compacting = compacting;
+					this.o.changed();
+				}
 				for (const listen of this.listeners) listen(update);
 				if (update.sessionUpdate !== "tool_call") return;
 				const call = update as unknown as ToolCall;

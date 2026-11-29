@@ -401,14 +401,16 @@ test("ToolBelt's progress while a call waits for the person's approval is relaye
 	]);
 });
 
-test("compaction starts in the background only once the conversation is well into the context", async () => {
-	const { compactionSettings } = await import("../src/model-api/agent");
-	for (const context of [32_768, 128_000, 200_000]) {
-		const c = compactionSettings(context);
-		const blocking = context - c.reserveTokens;
-		const background = blocking - c.backgroundTokens;
-		expect(background).toBeGreaterThanOrEqual(context / 2);
-		expect(background).toBeLessThan(blocking);
-	}
-	expect(compactionSettings(32_768)).toEqual({ enabled: true, reserveTokens: 8192, keepRecentTokens: 8192, backgroundTokens: 8192 });
+test("no summaries in the background: idle ones instead, with the threshold as a safety net", async () => {
+	const { compactionSettings, oneToken } = await import("../src/model-api/agent");
+	expect(compactionSettings(32_768)).toEqual({ enabled: true, reserveTokens: 8192, keepRecentTokens: 8192, backgroundTokens: 0 });
+	expect(compactionSettings(200_000).reserveTokens).toBe(16_384);
+	// A warm-up asks for one token, in each API's own field.
+	expect(oneToken("openai-completions", { model: "m", max_tokens: 4096 })).toEqual({ model: "m", max_tokens: 1 });
+	expect(oneToken("openai-completions", { max_completion_tokens: 4096 })).toEqual({ max_completion_tokens: 1 });
+	expect(oneToken("anthropic-messages", { max_tokens: 4096 })).toEqual({ max_tokens: 1 });
+	expect(oneToken("openai-responses", {})).toEqual({ max_output_tokens: 16 });
+	const { warmUp } = await import("../src/model-api/agent");
+	const messages = [{ role: "system" }, { role: "user", content: "Q" }, { role: "assistant", content: "A" }, { role: "user", content: "(warm-up)" }];
+	expect(warmUp("openai-completions", { messages, max_tokens: 300 })).toEqual({ messages: messages.slice(0, -1), max_tokens: 1 });
 });
