@@ -184,7 +184,7 @@ export class ModelApiAgent {
 				onReport: (r) => this.o.log?.(`${r.kind}: ${(r as { error?: Error }).error?.message ?? ""}`),
 				settings: {
 					retry: { maxRetries: 2 },
-					compaction: { enabled: true, reserveTokens: Math.min(16_384, Math.floor(c.context / 4)), keepRecentTokens: Math.floor(c.context / 4) },
+					compaction: compactionSettings(c.context),
 				},
 			},
 			context,
@@ -303,3 +303,15 @@ function thoughtOf(content: Content[]) {
 		.join("");
 }
 
+/**
+ * When pi-durable summarizes the conversation, for a context of `context` tokens. A request waits
+ * for a summary above `context - reserveTokens`; a summary starts in the background
+ * `backgroundTokens` below that. pi-durable's default for the latter (32,768) put the background
+ * threshold below zero on a 32k context, so a summary started after nearly every step: an extra
+ * request on the same model beside the answer, and a prompt that no longer matched the server's
+ * cache once it was placed (pauses of 30 s and more with a 27B model on oMLX).
+ */
+export function compactionSettings(context: number) {
+	const quarter = Math.floor(context / 4);
+	return { enabled: true, reserveTokens: Math.min(16_384, quarter), keepRecentTokens: quarter, backgroundTokens: quarter };
+}

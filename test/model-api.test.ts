@@ -400,3 +400,15 @@ test("ToolBelt's progress while a call waits for the person's approval is relaye
 		["tool_call_update", "completed", undefined],
 	]);
 });
+
+test("compaction starts in the background only once the conversation is well into the context", async () => {
+	const { compactionSettings } = await import("../src/model-api/agent");
+	for (const context of [32_768, 128_000, 200_000]) {
+		const c = compactionSettings(context);
+		const blocking = context - c.reserveTokens;
+		const background = blocking - c.backgroundTokens;
+		expect(background).toBeGreaterThanOrEqual(context / 2);
+		expect(background).toBeLessThan(blocking);
+	}
+	expect(compactionSettings(32_768)).toEqual({ enabled: true, reserveTokens: 8192, keepRecentTokens: 8192, backgroundTokens: 8192 });
+});
