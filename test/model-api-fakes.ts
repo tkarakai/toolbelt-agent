@@ -21,6 +21,10 @@ export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: n
 		hostname: "127.0.0.1",
 		async fetch(req) {
 			const url = new URL(req.url);
+			// Answer only what a model client sends. Other programs on the machine may probe a new
+			// local port (a GET of `/`, say); those must neither crash the fake nor count as seen.
+			const listing = req.method === "GET" && url.pathname.endsWith("/models");
+			if (!listing && req.method !== "POST") return new Response("not found", { status: 404 });
 			const body = req.method === "POST" ? await req.json() : null;
 			seen.push({ path: url.pathname, body, headers: Object.fromEntries(req.headers) });
 			if (o.delayMs && req.method === "POST") await Bun.sleep(o.delayMs);
