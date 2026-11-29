@@ -3,7 +3,7 @@
 // anything but ToolBelt's tools. Closing it (a new chat, other settings) stops the agent.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { AcpClient, AgentError, spawnTransport, type McpServer, type Modes, type PermissionOutcome, type PermissionRequest, type ToolCall, type Transport } from "./acp";
+import { AcpClient, AgentError, spawnTransport, type McpServer, type Modes, type PermissionOutcome, type PermissionRequest, type ToolCall, type Transport, type SessionUpdate } from "./acp";
 import type { Resolved } from "./agents";
 import type { Message } from "@toolbelt/sdk";
 import { APPROVAL_TOOLS, Chat, toolName } from "./chat";
@@ -24,6 +24,12 @@ Answer from ToolBelt's screens with the \`toolbelt\` MCP tools: \`toolbelt_statu
 In plugins the person lets agents act on, \`read_screen\` lists each action and fillable form: \`run_action\` runs an action and \`fill_form\` fills a form, in your own copy of the screen. Changes ask the person in ToolBelt and wait up to a minute for their answer: make them only when the person asked for them or agreed, say what you are about to do, and never retry a refusal unless they ask. In other plugins access is read-only: describe what the person can do in ToolBelt rather than claiming to have done it.
 
 You have no other tools here: no files, no shell, no web. Keep answers short and concrete.`;
+
+/**
+ * What a spoken question carries for the agent (voice, `ui.voice`): the words were transcribed and
+ * the answer is read aloud, so it should be short and plain.
+ */
+export const SPOKEN = "(Said out loud and transcribed; your answer is read aloud. Answer in one to three short spoken sentences and lead with the answer. No Markdown, lists, tables, headings, code, links or emoji. Round numbers, and mention at most three items, then say how many more there are.)";
 
 /**
  * How long a ToolBelt call that may ask the person (\`APPROVAL_TOOLS\`) runs before it shows as
@@ -84,17 +90,26 @@ export class AgentSession {
 	/** Counts closes, so a prepare that something else overtook (a new chat, a saved one) gives up. */
 	private epoch = 0;
 
+	/** Who else hears the session's updates (voice speaks the answer as it streams). */
+	private listeners = new Set<(update: SessionUpdate) => void>();
+
 	constructor(private readonly o: SessionOptions) {}
+
+	/** Hears every update of the conversation's session while subscribed; returns the unsubscribe. */
+	listen(fn: (update: SessionUpdate) => void): () => void {
+		this.listeners.add(fn);
+		return () => void this.listeners.delete(fn);
+	}
 
 	get busy() {
 		return this.status !== "idle";
 	}
 
-	/** Asks a question; the answer streams into the chat. */
-	async ask(text: string) {
+	/** Asks a question; the answer streams into the chat. `spoken`: it was said out loud (voice). */
+	async ask(text: string, o: { spoken?: boolean } = {}) {
 		if (this.busy || !text.trim()) return;
 		this.problem = null;
-		this.chat.user(text.trim());
+		this.chat.user(text.trim(), o.spoken);
 		this.status = "starting";
 		this.o.changed();
 		try {
@@ -105,7 +120,7 @@ export class AgentSession {
 			const intro = this.told ? [] : [{ type: "text", text: PREAMBLE }];
 			if (this.recap) intro.push({ type: "text", text: this.recap });
 			// Every message says when it was sent: a chat can be picked up again days later.
-			const prompt = [...intro, { type: "text", text: `${sentAt(this.o.now?.() ?? new Date())}\n\n${text.trim()}` }];
+			const prompt = [...intro, { type: "text", text: `${sentAt(this.o.now?.() ?? new Date())}\n\n${o.spoken ? `${SPOKEN}\n\n` : ""}${text.trim()}` }];
 			this.told = true;
 			this.recap = null;
 			this.unused = false;
@@ -254,6 +269,7 @@ export class AgentSession {
 			update: (sessionId, update) => {
 				if (this.loading || sessionId !== this.sessionId) return;
 				if (this.chat.apply(update)) this.o.changed();
+				for (const listen of this.listeners) listen(update);
 				if (update.sessionUpdate !== "tool_call") return;
 				const call = update as unknown as ToolCall;
 				if (APPROVAL_TOOLS.has(toolName(call))) this.waitFor(call.toolCallId);

@@ -15,7 +15,7 @@
     "host": ">=0.10.0",
     "bun": ">=1.3.0",
     "platforms": [
-      "portable"
+      "darwin-arm64"
     ]
   },
   "capabilities": {
@@ -28,7 +28,9 @@
       "ui.collapsible-cards",
       "secrets"
     ],
-    "optional": []
+    "optional": [
+      "ui.voice"
+    ]
   },
   "data": {
     "schema": 1

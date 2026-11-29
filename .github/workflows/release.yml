@@ -71,9 +71,10 @@ jobs:
   verify:
     needs: [plan, build]
     if: always() && needs.plan.outputs.release == 'true' && needs.plan.outputs.product == 'plugin' && (needs.build.result == 'success' || needs.plan.outputs.reuse == 'true')
-    # A portable plugin: the frozen archive is installed, started and rendered on Linux. The build
-    # already refuses paths that would collide on a Mac's case-insensitive disk.
-    runs-on: ubuntu-latest
+    # A darwin-arm64 plugin (voice ships onnxruntime's native binding): the frozen archive is
+    # installed, started and rendered on an Apple silicon runner. The build already refuses paths
+    # that would collide on a Mac's case-insensitive disk.
+    runs-on: macos-latest
     timeout-minutes: 15
     permissions:
       contents: read

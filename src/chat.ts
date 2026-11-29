@@ -33,9 +33,33 @@ export class Chat {
 	/** The answer being streamed, if any. */
 	private answer: Message | null = null;
 
-	user(text: string) {
+	/** The person's question; `spoken` when they said it out loud (voice). */
+	user(text: string, spoken = false) {
 		this.answer = null;
-		this.messages.push({ role: "user", author: "You", text, at: Date.now() });
+		this.messages.push({ role: "user", author: spoken ? "You · spoken" : "You", text, at: Date.now() });
+	}
+
+	/**
+	 * An answer the person cut short by talking over it (voice): it keeps what they heard, marked
+	 * as interrupted. The agent keeps its full answer in its own history.
+	 */
+	cut(spoken: string) {
+		const last = [...this.messages].reverse().find((m) => m.role === "assistant" || m.role === "user");
+		if (!last || last.role !== "assistant") return;
+		this.answer = null;
+		last.text = spoken.trim() ? `${spoken.trim()} … *(interrupted)*` : "*(interrupted before it spoke)*";
+	}
+
+	/** Takes back the person's last question and what followed it (voice: they carried on, so it's asked again whole). */
+	retract() {
+		let at = -1;
+		for (let i = this.messages.length - 1; i >= 0; i--) if (this.messages[i]!.role === "user") {
+			at = i;
+			break;
+		}
+		if (at < 0) return;
+		this.messages.splice(at);
+		this.answer = null;
 	}
 
 	system(text: string) {

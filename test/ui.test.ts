@@ -277,3 +277,47 @@ test("while a ToolBelt call waits for the person's approval, the chat's title sa
 	expect(view({ status: "working", messages, waiting: true })).toMatchObject({ busy: true, subtitle: "Claude Code · waiting for your approval…" });
 	expect(view({ status: "working", messages, waiting: false }).subtitle).toBe("Claude Code · working…");
 });
+
+// ── voice (capability `ui.voice`) ──
+const voiceView = (over: Partial<NonNullable<ViewState["voice"]>> = {}): NonNullable<ViewState["voice"]> => ({ hasVoiceprint: false, enroll: { composer: { only: true, label: "Record" }, step: null }, ...over });
+const composerOf = (t: ReturnType<typeof view>) => t.children.find((c) => c.type === "composer") as Extract<Node, { type: "composer" }>;
+
+test("voice: the composer takes voice only when it's on, and stays usable while talking", () => {
+	expect(composerOf(view({})).voice).toBeUndefined();
+	expect(composerOf(view({ voice: voiceView() })).voice).toBeUndefined();
+	const on = composerOf(view({ voice: voiceView({ composer: { label: "Talk" } }) }));
+	expect(on.voice).toEqual({ label: "Talk" });
+	// While an answer is spoken the strip shows; the box isn't disabled under it.
+	const talking = composerOf(view({ status: "working", messages: [{ role: "user", text: "hi" }], voice: voiceView({ composer: { label: "Talk", state: "speaking" } }) }));
+	expect(talking).toMatchObject({ voice: { state: "speaking" }, action: { disabled: false } });
+});
+
+test("voice: the agents list offers Voice beside the agents, on hosts that take it", () => {
+	const lists = (t: ReturnType<typeof view>) => t.children.filter((c) => c.type === "list") as Extract<Node, { type: "list" }>[];
+	expect(lists(view({ page: { view: "agents" } })).map((l) => l.id)).toEqual(["agents"]);
+	const withVoice = lists(view({ page: { view: "agents" }, voice: voiceView() }));
+	expect(withVoice.map((l) => l.id)).toEqual(["agents", "voice"]);
+	expect(withVoice[1]!.items[0]).toMatchObject({ id: "voice", title: "Voice", subtitle: expect.stringContaining("Off") });
+	const on = lists(view({ page: { view: "agents" }, settings: { ...base.settings, voice: { ...DEFAULTS.voice, on: true, onlyMe: true } }, voice: voiceView() }));
+	expect(on[1]!.items[0]!.subtitle).toBe("On · ⌘⇧K starts talking · only answers you");
+});
+
+test("voice settings: models from the server, pauses, the quiet spell, and only answering you", () => {
+	const t = view({ page: { view: "voice" }, voice: voiceView({ models: { state: "ok", stt: ["parakeet-tdt-0.6b-v3"], tts: ["Kokoro-82M-bf16"], voices: ["af_heart", "am_adam"] } }) });
+	expect(t.subtitle).toBe("Voice settings");
+	const form = t.children.find((c) => c.type === "form") as Extract<Node, { type: "form" }>;
+	expect(form.fields.map((f) => f.id)).toEqual(["on", "stt", "tts", "voice", "longWait", "idle"]);
+	expect((form.fields[1] as { options: { value: string }[] }).options.map((o) => o.value)).toEqual(["", "parakeet-tdt-0.6b-v3"]);
+	expect(card(t)).toMatchObject({ id: "only-me", actions: [{ id: "voice-enroll", label: "Record my voice" }], children: [] });
+	const enrolled = view({ page: { view: "voice" }, voice: voiceView({ hasVoiceprint: true }) });
+	expect(card(enrolled)).toMatchObject({ actions: [{ label: "Record again" }, { id: "voice-forget", tone: "destructive" }], children: [{ type: "form", id: "voice-only" }] });
+	const empty = view({ page: { view: "voice" }, voice: voiceView({ models: { state: "ok", stt: [], tts: [], voices: [] } }) });
+	expect(empty.children.some((c) => c.type === "text" && c.text.includes("Parakeet"))).toBe(true);
+});
+
+test("enrolling: one sentence at a time on a strip-only composer", () => {
+	const t = view({ page: { view: "voice-enroll" }, voice: voiceView({ enroll: { composer: { only: true, state: "listening", hint: "Read sentence 2 of 3" }, step: 1 } }) });
+	expect(t.subtitle).toBe("Only answer me");
+	expect(composerOf(t)).toMatchObject({ id: "enroll", voice: { only: true, state: "listening" } });
+	expect(t.children.find((c) => c.type === "markdown")).toMatchObject({ text: expect.stringContaining("Homebrew") });
+});

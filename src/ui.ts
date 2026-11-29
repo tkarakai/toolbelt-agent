@@ -1,13 +1,14 @@
 // The floating window, as a pure function of the plugin's state: an ask bar until there's a
 // conversation (or when the person folds it back), a chat panel, and the settings that take over
 // the window from its gear button (and open by themselves on first run).
-import type { Action, ActionDeclaration, FormDeclaration, Message, Node, Suggestion } from "@toolbelt/sdk";
+import type { Action, ActionDeclaration, ComposerVoice, FormDeclaration, Message, Node, Suggestion } from "@toolbelt/sdk";
 import type { AgentKind } from "./agents";
 import { connection, connections, type Connection, type Draft } from "./connections";
 import { API_NAMES, autoApi, destination, isLocal, preset, PRESETS, sameModel, type Preset } from "./model-api/config";
 import { NOTIFY_AFTER, type KeepState } from "./keeper";
 import type { Problem, Status } from "./session";
-import { findCustom, isCustom, MODEL_API_KEY, secretPrefix, type ConnectionId, type ModelApiSettings, type Settings, type Var } from "./settings";
+import { findCustom, IDLE_CLOSE, isCustom, LONG_WAITS, MODEL_API_KEY, secretPrefix, type ConnectionId, type ModelApiSettings, type Settings, type Var } from "./settings";
+import { ENROLL_COMPOSER, ENROLL_SENTENCES, HEARD } from "./talk";
 import type { ThreadMeta } from "./threads";
 
 export const DOCS = "https://github.com/tkarakai/toolbelt-agent/blob/main/docs/other-agents.md";
@@ -54,6 +55,12 @@ const EFFECTS: Record<string, ActionDeclaration> = {
 	save: { effect: "write" },
 	discard: { effect: "view" },
 	delete: { effect: "destructive" },
+	[HEARD]: { effect: "external", describe: "Answers what ToolBelt didn't take for your voice" },
+	"voice-settings": { effect: "view" },
+	"voice-enroll": { effect: "view" },
+	"voice-record": { effect: "view" },
+	"voice-models": { effect: "external", describe: "Lists the Model API server's speech models" },
+	"voice-forget": { effect: "destructive", describe: "Deletes your voiceprint" },
 };
 
 /** The window's actions: `EFFECTS`, and each recent chat the ask bar offers (`thread:<id>`). */
@@ -68,6 +75,8 @@ export const FORMS: Record<string, FormDeclaration> = {
 	agent: { effect: "view" },
 	"model-api": { effect: "view" },
 	"model-api-advanced": { effect: "view" },
+	voice: { effect: "write" },
+	"voice-only": { effect: "write" },
 };
 
 /** The recent chats the ask bar offers under Continue. */
@@ -80,7 +89,20 @@ export type TestResult = { state: "running"; use?: boolean } | { state: "ok"; te
 export type ModelList = { state: "loading" } | { state: "ok"; list: { id: string; context?: number }[] } | { state: "failed"; text: string };
 
 /** What the window shows: the chat (or ask bar), saved chats, the list of agents, or one agent's setup. */
-export type Page = { view: "chat" } | { view: "history" } | { view: "agents" } | { view: "agent"; id: ConnectionId };
+export type Page = { view: "chat" } | { view: "history" } | { view: "agents" } | { view: "agent"; id: ConnectionId } | { view: "voice" } | { view: "voice-enroll" };
+
+/** The Model API server's speech models and the chosen model's voices, for the voice settings. */
+export type SpeechModels = { state: "loading" } | { state: "ok"; stt: string[]; tts: string[]; voices: string[] } | { state: "failed"; text: string };
+
+/** Voice (capability `ui.voice`): what the window needs to offer it. Absent on hosts without voice. */
+export type VoiceView = {
+	/** The chat composer's voice (absent while voice is off). */
+	composer?: ComposerVoice;
+	models?: SpeechModels | null;
+	hasVoiceprint: boolean;
+	/** The enrollment composer's voice, and which sentence it's on (null: not recording). */
+	enroll: { composer: ComposerVoice; step: number | null };
+};
 
 export type ViewState = {
 	settings: Settings;
@@ -110,6 +132,7 @@ export type ViewState = {
 	keep?: KeepState;
 	/** A ToolBelt call is waiting for the person's approval in ToolBelt. */
 	waiting?: boolean;
+	voice?: VoiceView;
 };
 
 const ACTIONS = {
@@ -125,6 +148,8 @@ const ACTIONS = {
 } satisfies Record<string, Action>;
 
 export function floating(s: ViewState): Node {
+	if (s.page.view === "voice" && s.voice) return voiceView(s, s.voice);
+	if (s.page.view === "voice-enroll" && s.voice) return enrollView(s.voice);
 	if (s.page.view === "agent") {
 		const c = connection(s.settings, s.page.id, s.drafts);
 		if (c) return agentView(s, c);
@@ -139,7 +164,8 @@ export function floating(s: ViewState): Node {
 		id: "ask",
 		single: true,
 		placeholder: busy ? `${name} is working…` : s.messages.length ? "Ask a follow-up…" : "Ask ToolBelt about your tools…",
-		action: { id: "ask", label: "Ask", icon: "sparkles", disabled: busy },
+		action: { id: "ask", label: "Ask", icon: "sparkles", disabled: busy && !s.voice?.composer?.state },
+		...(s.voice?.composer ? { voice: s.voice.composer } : {}),
 	};
 	if (!s.messages.length || (s.collapsed && !busy)) {
 		const last = s.lastAnswer?.replace(/[*_`#>]/g, "").split("\n").find((l) => l.trim());
@@ -335,6 +361,10 @@ function agentsView(s: ViewState): Node {
 		};
 	});
 	items.push({ id: "add", title: "Add an ACP agent…", icon: "plus", subtitle: "Any agent that speaks ACP" });
+	const v = s.settings.voice;
+	const voice: Node[] = s.voice
+		? [{ type: "list", id: "voice", items: [{ id: "voice", title: "Voice", icon: "mic", subtitle: v.on ? `On · ⌘⇧K starts talking${v.onlyMe ? " · only answers you" : ""}` : "Off · talk to the agent instead of typing", ...(v.on ? { dot: { color: "success" as const, label: "On" } } : {}) }], open: { id: "voice-settings", label: "Set up" } }]
+		: [];
 	return {
 		type: "floating",
 		mode: "panel",
@@ -343,6 +373,7 @@ function agentsView(s: ViewState): Node {
 		children: [
 			{ type: "text", tone: "muted", text: first ? "Choose the agent you talk to: Model API for a model of your choice (on this Mac or hosted), or an agent you use already, with your own login." : "Each agent keeps its own setup, so you can switch back any time. ToolBelt switches once the new one starts." },
 			{ type: "list", id: "agents", items, open: { id: "open-agent", label: "Set up" } },
+			...voice,
 			{
 				type: "form",
 				id: "conversations",
@@ -558,4 +589,54 @@ function startText(s: ViewState, id: ConnectionId): Node {
 	if (t.state === "ok") return { type: "text", text: t.text + when, tone: "success" };
 	if (t.state === "failed" && t.guide) return { type: "text", text: `${t.text}${when} See “Before you start”.`, tone: "danger" };
 	return { type: "text", text: t.text + when, tone: "danger" };
+}
+
+/** Voice settings: on or off, the speech models and voice, pauses, the quiet spell, and only answering you. */
+function voiceView(s: ViewState, v: VoiceView): Node {
+	const vs = s.settings.voice;
+	const m = v.models;
+	const choices = (list: string[], value: string, best: string) => [{ value: "", label: best }, ...[...new Set([...(value ? [value] : []), ...list])].map((id) => ({ value: id, label: id }))];
+	const list = m?.state === "ok" ? m : { stt: [], tts: [], voices: [] };
+	const children: Node[] = [
+		{
+			type: "form",
+			id: "voice",
+			fields: [
+				{ type: "switch", id: "on", label: "Talk to the agent", value: vs.on, description: "Adds a microphone beside the box; ⌘⇧K starts talking. Speech runs on your Model API server, like the model." },
+				{ type: "select", id: "stt", label: "Speech-to-text", value: vs.stt, options: choices(list.stt, vs.stt, "Best available (Parakeet)") },
+				{ type: "select", id: "tts", label: "Voice model", value: vs.tts, options: choices(list.tts, vs.tts, "Best available (Kokoro)") },
+				{ type: "select", id: "voice", label: "Voice", value: vs.voice, options: choices(list.voices, vs.voice, "The model's usual voice") },
+				{ type: "select", id: "longWait", label: "Wait through pauses up to", value: String(vs.longWait), options: LONG_WAITS.map((ms) => ({ value: String(ms), label: `${ms / 1000} s` })), description: "When you stop mid-sentence (“…due in the…”). Finished sentences are answered at once." },
+				{ type: "select", id: "idle", label: "End after quiet", value: String(vs.idle), options: IDLE_CLOSE.map((sec) => ({ value: String(sec), label: sec ? `${sec} seconds` : "Never" })) },
+			],
+		},
+	];
+	if (m?.state === "failed") children.push({ type: "text", tone: "danger", text: `Couldn't list the server's speech models: ${m.text}` });
+	else if (m?.state === "ok" && (!m.stt.length || !m.tts.length)) children.push({ type: "text", tone: "warning", text: "Your model server has no speech models yet. In oMLX, add Parakeet (speech-to-text) and Kokoro (text-to-speech)." });
+	children.push({
+		type: "card",
+		id: "only-me",
+		title: "Only answer me",
+		description: v.hasVoiceprint ? "A voiceprint of your voice (512 numbers, no audio) is on this Mac. Other voices, and its own echo, get no answer; anyone can still say “stop”." : "Record three sentences so the agent answers only your voice, not other people or the TV.",
+		actions: [{ id: "voice-enroll", label: v.hasVoiceprint ? "Record again" : "Record my voice", icon: "mic" }, ...(v.hasVoiceprint ? [{ id: "voice-forget", label: "Forget", icon: "trash", tone: "destructive" as const, confirm: "Delete your voiceprint? The agent answers any voice again." }] : [])],
+		children: v.hasVoiceprint ? [{ type: "form", id: "voice-only", fields: [{ type: "switch", id: "onlyMe", label: "Only answer my voice", value: vs.onlyMe }] }] : [],
+	});
+	return { type: "floating", mode: "panel", subtitle: "Voice settings", actions: [ACTIONS.back, { id: "voice-models", label: "List the server's models again", icon: "refresh-cw" }], children };
+}
+
+/** Recording a voiceprint: read three sentences, one at a time. */
+function enrollView(v: VoiceView): Node {
+	const step = v.enroll.step;
+	const n = Math.min(step ?? 0, ENROLL_SENTENCES.length - 1);
+	return {
+		type: "floating",
+		mode: "panel",
+		subtitle: "Only answer me",
+		actions: [{ id: "voice-settings", label: "Back to voice settings", icon: "arrow-left" }],
+		children: [
+			{ type: "text", tone: "muted", text: step === null ? "Tap the microphone, then read each sentence as you'd normally talk, at your usual distance: about 20 seconds in all." : `Sentence ${n + 1} of ${ENROLL_SENTENCES.length}: read it as you'd normally talk.` },
+			{ type: "markdown", text: `> ${ENROLL_SENTENCES[n]}` },
+			{ type: "composer", id: ENROLL_COMPOSER, single: true, placeholder: "Tap the microphone to start", action: { id: "voice-record", label: "Record" }, voice: v.enroll.composer },
+		],
+	};
 }

@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULTS, linesFromVars, loadSettings, MODEL_API_DEFAULTS, parseSettings, saveSettings, secretPrefix, varsFromLines, type Settings } from "../src/settings";
+import { DEFAULTS, linesFromVars, loadSettings, MODEL_API_DEFAULTS, parseSettings, saveSettings, secretPrefix, varsFromLines, VOICE_DEFAULTS, type Settings } from "../src/settings";
 
-const base = { vars: {}, modelApi: MODEL_API_DEFAULTS, tested: {}, keep: "30", recent: true };
+const base = { vars: {}, modelApi: MODEL_API_DEFAULTS, tested: {}, keep: "30", recent: true, voice: VOICE_DEFAULTS };
 
 test("the first version's settings carry over", () => {
 	expect(parseSettings({ agent: "codex", customName: "", customCommand: "", customEnv: "" })).toEqual({ ...base, active: "codex", custom: [] } as Settings);
@@ -62,4 +62,10 @@ test("saving keeps older versions' fields, without secret values, and round-trip
 	expect(loadSettings(dir)).toEqual(s);
 	writeFileSync(join(dir, "settings.json"), "{not json");
 	expect(loadSettings(dir)).toEqual(DEFAULTS);
+});
+
+test("voice settings: off by default; unknown waits and quiet spells fall back", () => {
+	expect(parseSettings({}).voice).toEqual(VOICE_DEFAULTS);
+	expect(parseSettings({ voice: { on: true, stt: "parakeet", tts: "kokoro", voice: "af_heart", longWait: 6000, idle: 0, onlyMe: true } }).voice).toEqual({ on: true, stt: "parakeet", tts: "kokoro", voice: "af_heart", longWait: 6000, idle: 0, onlyMe: true });
+	expect(parseSettings({ voice: { on: "yes", longWait: 99, idle: -1 } }).voice).toEqual(VOICE_DEFAULTS);
 });

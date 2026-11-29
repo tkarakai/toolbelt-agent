@@ -45,6 +45,42 @@ export const MODEL_API_DEFAULTS: ModelApiSettings = { preset: "omlx", url: "", a
 /** The Model API agent's key, in the Keychain. */
 export const MODEL_API_KEY = "model-api/key";
 
+/**
+ * Talking to the agent (capability `ui.voice`). Speech runs on the Model API server's address and
+ * key (oMLX: Parakeet to listen, Kokoro to speak). "" picks the server's best guess.
+ */
+export type VoiceSettings = {
+	/** The microphone shows beside the box. Off by default. */
+	on: boolean;
+	/** Speech-to-text model. */
+	stt: string;
+	/** Text-to-speech model and its voice. */
+	tts: string;
+	voice: string;
+	/** The longest wait through a pause mid-sentence, in ms. */
+	longWait: number;
+	/** End the conversation after this many seconds of quiet (0: never). */
+	idle: number;
+	/** Only answer the enrolled voice (the voiceprint is in the data folder). */
+	onlyMe: boolean;
+};
+export const VOICE_DEFAULTS: VoiceSettings = { on: false, stt: "", tts: "", voice: "", longWait: 4500, idle: 30, onlyMe: false };
+export const LONG_WAITS = [3000, 4500, 6000];
+export const IDLE_CLOSE = [15, 30, 0];
+
+function parseVoice(raw: unknown): VoiceSettings {
+	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	return {
+		on: r.on === true,
+		stt: str(r.stt),
+		tts: str(r.tts),
+		voice: str(r.voice),
+		longWait: LONG_WAITS.includes(r.longWait as number) ? (r.longWait as number) : VOICE_DEFAULTS.longWait,
+		idle: IDLE_CLOSE.includes(r.idle as number) ? (r.idle as number) : VOICE_DEFAULTS.idle,
+		onlyMe: r.onlyMe === true,
+	};
+}
+
 export type Settings = {
 	/** Null until the person picks one (first run opens the settings). */
 	active: ConnectionId | null;
@@ -57,9 +93,10 @@ export type Settings = {
 	keep: Keep;
 	/** Recent chats show in the ask bar under Continue. */
 	recent: boolean;
+	voice: VoiceSettings;
 };
 
-export const DEFAULTS: Settings = { active: null, custom: [], vars: {}, modelApi: MODEL_API_DEFAULTS, tested: {}, keep: "30", recent: true };
+export const DEFAULTS: Settings = { active: null, custom: [], vars: {}, modelApi: MODEL_API_DEFAULTS, tested: {}, keep: "30", recent: true, voice: VOICE_DEFAULTS };
 const KEEP: Keep[] = ["off", "30", "90", "forever"];
 const BUILT_IN = AGENTS.map((a) => a.id) as string[];
 const TAKES_ENV = AGENTS.filter((a) => a.env).map((a) => a.id) as string[];
@@ -156,6 +193,7 @@ export function parseSettings(raw: Record<string, unknown>): Settings {
 		tested: {},
 		keep: KEEP.includes(raw.keep as Keep) ? (raw.keep as Keep) : DEFAULTS.keep,
 		recent: typeof raw.recent === "boolean" ? raw.recent : DEFAULTS.recent,
+		voice: parseVoice(raw.voice),
 	};
 	if (active && exists(settings, active)) settings.active = active;
 	if (raw.tested && typeof raw.tested === "object")

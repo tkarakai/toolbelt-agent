@@ -81,7 +81,11 @@ describe("declarations", () => {
 			agent: { effect: "view" },
 			"model-api": { effect: "view" },
 			"model-api-advanced": { effect: "view" },
+			voice: { effect: "write" },
+			"voice-only": { effect: "write" },
 		});
+		expect(effect("voice-heard")).toBe("external");
+		expect(effect("voice-forget")).toBe("destructive");
 	});
 });
 

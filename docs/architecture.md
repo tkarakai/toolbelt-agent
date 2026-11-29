@@ -9,9 +9,10 @@ approvals and audit log.
 
 Toolbelt launches the bundled `index.js` with Bun. The plugin uses the public `@toolbelt/sdk`
 package over JSON lines on stdin/stdout; stderr is diagnostic output (agent stderr is relayed to it
-prefixed `[agent]`). The manifest declares protocol 3 (ToolBelt 0.10.0, SDK 0.7.0), `floating`
-(shortcut K), no screens, capabilities `ui.floating`, `ui.collapsible-cards` and `secrets`, and
-`agent.access: "none"`: agents never read the chat itself.
+prefixed `[agent]`). The manifest declares protocol 3 (ToolBelt 0.10.0, SDK 0.8.0), `floating`
+(shortcut K), no screens, capabilities `ui.floating`, `ui.collapsible-cards` and `secrets`
+(required) and `ui.voice` (optional: ToolBelt 0.11.0), platform `darwin-arm64` (voice ships
+onnxruntime's native binding), and `agent.access: "none"`: agents never read the chat itself.
 
 `src/index.ts` exports the plugin `definition` and runs it when it's the entry (`import.meta.main`),
 so tests run it through the SDK's `fakeHost`. Every action id the window uses is declared with its
@@ -284,6 +285,56 @@ list says "Unsaved changes" meanwhile. A draft's failed start isn't remembered a
 setup's result. New custom agents exist only as drafts until saved. The agent in use can't be
 deleted.
 
+## Voice
+
+Talking to the agent (capability `ui.voice`, ToolBelt's docs/plugins.md "Voice"). ToolBelt owns the
+microphone and the speaker on each screen; the plugin owns the conversation.
+
+- **The engine** (`src/voice/`) is detachable: it imports nothing of the chat, session or UI, takes
+  16 kHz PCM16 and playback reports in, and talks back only through `EngineOut` messages (the strip's
+  state and words, audio clips to play, duck, flush, what was heard of a cut answer, an ignored
+  turn, the end after quiet) and an `answer(text)` stream it's given. Moving it into a separate
+  plugin or process means carrying those messages over stdio. Its parts, from the voice lab:
+  - `turn.ts`: Silero VAD and Smart Turn v3.2 (onnxruntime). At each 200 ms pause Smart Turn and
+    speech-to-text run side by side; `text.ts`'s `textCompleteness` (trailing "the", "and", a comma)
+    and Smart Turn's confidence choose the wait (0, 0.6, 1.5, 2.5 or `longWait`), and the pause's
+    words are the turn's transcript when nothing more is said.
+  - `text.ts`'s `heardAs`: fillers, backchannels, lone words and fragments get no answer; "stop"
+    stops.
+  - `speaker.ts` and `fbank.ts`: the CAM++ voiceprint (Kaldi fbank in TypeScript), cosine against
+    the enrolled one, threshold 0.5 (0.2 under 1.5 s of speech, a short continuation scored with
+    the turn it continues); "stop" works for anyone.
+  - `speech.ts`: speech-to-text (`/audio/transcriptions`) and streamed text-to-speech
+    (`/audio/speech`, a WAV header then PCM) on the Model API server's address and key.
+  - `engine.ts`: replies run beside turn detection; talking over it ducks, 0.6 s of the person's
+    voice stops it (the full voiceprint bar), and picking up again before the reply could be heard
+    joins both parts. Answers are split into phrases (`PhraseSplitter`) and spoken as they stream;
+    "Checking OnTrack." when a tool runs before any words.
+  - `runtime.ts`: loads onnxruntime from the payload (or the dependency when developing) and finds
+    the models. Nothing is downloaded at runtime.
+- **The controller** (`src/talk.ts`) starts an engine per voice session (the models load on the
+  first one), feeds it the session's audio, plays its clips with `ctx.voice`, and answers a turn by
+  asking it in the chat (`AgentSession.ask(text, { spoken: true })`, which adds `SPOKEN`, asking for
+  a short plain answer) while listening to the session's updates (`AgentSession.listen`): message
+  chunks, tool calls (`rawInput.plugin` for "Checking …") and approval waits (`Chat.waiting`, shown
+  as `waiting`). A barge-in stops the agent (`session/cancel`) and marks the answer with what was
+  heard (`Chat.cut`); a joined turn takes back the question it continues (`Chat.retract`). Spoken
+  questions show as "You · spoken". Notes: "Not your voice" with **That was me** (`voice-heard`,
+  which answers the refused turn) and "Not answered: “…”", for 5 s.
+- **Enrollment** uses the `enroll` composer (`voice.only`) on the "Only answer me" page: three
+  sentences of at least 1.5 s each (`ENROLL_SENTENCES`), then the centroid is saved as
+  `voice/voiceprint.json` (mode 600) and `onlyMe` is turned on.
+- **The window**: the chat composer gets `voice` when voice is on and ToolBelt offers `ui.voice`;
+  the agents list gets a Voice row (`voice-settings`) opening the Voice settings page (form `voice`:
+  `on`, `stt`, `tts`, `voice`, `longWait`, `idle`; the "Only answer me" card with `voice-enroll`,
+  `voice-forget` and form `voice-only`). The server's speech models are listed when the page opens
+  (`/models/status` on oMLX, else names) and with `voice-models`.
+- **Packaging**: `scripts/voice-models.ts` fetches the three models from pinned sources (a Silero
+  commit, a Smart Turn revision, a sherpa-onnx release) and checks their SHA-256;
+  `scripts/build.ts` copies them, onnxruntime-node's JavaScript with its darwin-arm64 binding and
+  `libonnxruntime.1.dylib`, onnxruntime-common and `licenses/` into `payload/voice` (about 48 MB of
+  the archive). `index.js` keeps `onnxruntime-node` external.
+
 ## Data
 
 The stable plugin id is `agent`. Data schema 1: `settings.json` in the data folder, written
@@ -297,8 +348,9 @@ into the Keychain, once, and says so in the chat and a toast; a value it couldn'
 tried again next start. The first version's file loads as one active agent (a custom one becomes
 `custom:1`). Unknown agents, malformed ids and results for missing agents are dropped.
 `threads/` holds saved chats (above); `workspace/` is the agents' working folder; `model-api/`
-holds the Model API agent's chats. `modelApi.keepLoaded` (`"on"` or `""`) was added within schema 1;
-older versions ignore it. Keychain items (Toolbelt's, per plugin): `model-api/key` and
+holds the Model API agent's chats; `voice/voiceprint.json` the voiceprint (512 numbers, no audio).
+`modelApi.keepLoaded` (`"on"` or `""`) and `voice` (`on`, `stt`, `tts`, `voice`, `longWait`, `idle`,
+`onlyMe`) were added within schema 1; older versions ignore them. Keychain items (Toolbelt's, per plugin): `model-api/key` and
 `agents/<id>/env/<NAME>`; removing the plugin with its data deletes them.
 
 ## Tests
@@ -310,11 +362,16 @@ refused tools and allowed acting tools, the preamble, the approval wait, problem
 starts) and every view, validated against the SDK's tree schema, and settings loading (the first
 version's file, bad values, the mirrored fields). `test/protocol.test.ts` runs the plugin in probe
 mode through the SDK's `fakeHost`: every page renders with declared ids only, recent chats are
-declared before they show, and events return results.
+declared before they show, and events return results. `test/voice-engine.test.ts` runs the voice
+engine with stand-in models (answering, fillers, barge-in with what was heard, joined turns, the
+tool acknowledgement, approval waits, the voice check and "That was me", the end after quiet);
+`test/voice-text.test.ts`, `voice-mel.test.ts` and `voice-fbank.test.ts` check the text rules and
+the features and models against Python references (the model checks need `bun run voice:models`).
 `scripts/verify-package.ts` runs the built archive like Toolbelt does: the first-run agents list,
 adding a custom agent and switching to it (a tiny stdio ACP agent that only opens sessions), the
 ask bar, a question whose chat is saved, the bundled Model API agent answering `initialize` and
-reporting a missing model, then prepare and shutdown. `test/model-api.test.ts` covers the Model API
+reporting a missing model, voice's runtime and models loading from the payload alone (on Apple
+silicon; elsewhere its files are checked), then prepare and shutdown. `test/model-api.test.ts` covers the Model API
 agent's settings, the server-only `fetch`, a conversation over each API against a fake server
 (`test/model-api-fakes.ts`), errors, cancelling, reopening a kept chat in a new process, and the
 agent process, from source and from a fresh bundle, with a real MCP server process.

@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- **Talk to the agent.** With ToolBelt 0.11.0 or newer, turn on Voice in the agent settings (gear → Voice) and a microphone shows beside the box: tap it, or press ⌘⇧K, and ask out loud. Your question lands in the same chat as typed ones, and the answer is spoken as it's written. It waits through pauses mid-sentence (up to 4.5 s, or 3 or 6), answers finished sentences at once, lets "mm-hmm" and other sounds pass without an answer, and stops when you talk over it; the chat shows where you cut in. It ends by itself after 30 s of quiet (or 15, or never), and works on your phone through ToolBelt's remote access. Speech runs on your Model API server: in oMLX, add Parakeet (listening) and Kokoro (speaking). Off by default; macOS dictation works as before.
+- **Only answer me.** Record three sentences and the agent answers only your voice, not other people, the TV or its own echo; anyone can still say "stop", and **That was me** answers a turn it got wrong. The voiceprint is 512 numbers on this Mac, no audio; **Forget** deletes it.
+- The plugin is now for Apple silicon Macs (it ships the voice models and onnxruntime, about 48 MB), and loads them only when you start talking.
+- Entering or changing the Model API key now takes effect for the next question; before, a session opened ahead of time kept the old key until a new chat.
 
 ## 0.5.0 — 2026-11-28
 - Requires ToolBelt 0.10.0 or newer (plugin protocol 3, public SDK 0.7.0).

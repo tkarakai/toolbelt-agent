@@ -13,7 +13,8 @@ behind it, so you keep working while you talk to the agent.
 
 1. In Toolbelt's plugin manager, enter `tkarakai/toolbelt-agent`, review the release and publisher,
    and approve execution. Plugin code runs with your user privileges; process isolation is not a
-   security sandbox. Requires Toolbelt 0.10.0 or later.
+   security sandbox. Requires Toolbelt 0.10.0 or later on an Apple silicon Mac (talking to it needs
+   0.11.0).
 2. Turn on **Settings → Agents → Let agents use ToolBelt**, and choose there which plugins agents
    may read and which they may act on.
 3. Press **⌘K** (or click **Agent** at the bottom of the sidebar). The first time, the window opens
@@ -46,6 +47,16 @@ settings. Chats are saved on this Mac (for 30 days since last used, unless you c
 pin them); open one to continue it, or pick a recent one under **Continue** in the ask bar. Click its sidebar
 item or press ⌘K to bring it back where it was; when it's in front, the same minimizes it. The
 item spins while the agent works and shows a dot when it answers while minimized.
+
+### Talking to it
+
+With ToolBelt 0.11.0 or newer, the gear's **Voice** page turns on talking: a microphone shows
+beside the box (and ⌘⇧K starts a conversation from anywhere in ToolBelt). Speak; the box becomes a
+strip that shows what it heard and what it's doing, your question lands in the chat, and the answer
+is spoken as it streams. Talk over it to interrupt, tap **End** or press Esc to stop. Speech runs on
+the Model API server (oMLX with Parakeet and Kokoro; see [docs/local-models.md](docs/local-models.md#voice)),
+with any agent in use. **Only answer me** records three sentences so it answers only your voice. Voice
+is off by default and loads nothing until you start talking.
 
 ## What the agent can do
 

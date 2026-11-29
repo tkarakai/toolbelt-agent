@@ -11,7 +11,7 @@ import { parsePackageManifest } from "@toolbelt/sdk/package";
 import { validateTree } from "@toolbelt/sdk/validation";
 
 const version = JSON.parse(await Bun.file("toolbelt.json").text()).version;
-const archive = `artifacts/toolbelt-agent-${version}-portable.tar.gz`;
+const archive = `artifacts/toolbelt-agent-${version}-darwin-arm64.tar.gz`;
 const root = mkdtempSync(join(tmpdir(), "agent-package-"));
 try {
 	const pkg = join(root, "package");
@@ -95,7 +95,28 @@ try {
 	if (replies[0]?.result?.agentInfo?.name !== "toolbelt-model-api" || replies[0].result.agentInfo.version !== version) throw Error("The Model API agent didn't introduce itself");
 	if (!/No model/.test(replies[1]?.error?.message ?? "")) throw Error("The Model API agent didn't report its missing model");
 	if ((await agent.exited) !== 0) throw Error("The Model API agent didn't exit cleanly");
-	console.log("Clean package: the first-run agents list, adding and switching to an agent, the ask bar, a saved chat, the Model API agent, prepare and shutdown pass.");
+	// Voice loads from the payload alone: onnxruntime's native binding, and each model runs.
+	const voice = join(pkg, "payload", "voice");
+	const probe = join(root, "voice-probe.cjs");
+	writeFileSync(
+		probe,
+		`const ort = require(${JSON.stringify(join(voice, "onnxruntime-node"))});
+(async () => {
+	for (const f of require("fs").readdirSync(${JSON.stringify(join(voice, "models"))})) {
+		const s = await ort.InferenceSession.create(${JSON.stringify(join(voice, "models"))} + "/" + f);
+		if (!s.inputNames.length) throw new Error(f + " has no inputs");
+	}
+	console.log("voice ok");
+})().catch((e) => { console.error(e); process.exit(1); });`,
+	);
+	// The native binding runs only on its target (CI's Linux checks the files are there; the release's
+	// verify job runs on Apple silicon).
+	if (process.platform === "darwin" && process.arch === "arm64") {
+		const voiceRun = Bun.spawn([process.execPath, probe], { cwd: root, env: { PATH: "/usr/bin:/bin", HOME: root }, stdout: "pipe", stderr: "inherit", timeout: 30000 });
+		if ((await new Response(voiceRun.stdout).text()).trim() !== "voice ok" || (await voiceRun.exited) !== 0) throw Error("Voice didn't load from the package's payload");
+	} else for (const f of ["onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node", "onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.dylib", "onnxruntime-node/node_modules/onnxruntime-common/package.json", "models/silero_vad.onnx", "models/smart-turn-v3.2-cpu.onnx", "models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", "licenses/onnxruntime.txt"])
+		if (!(await Bun.file(join(voice, f)).exists())) throw Error(`The package's voice payload lacks ${f}`);
+	console.log("Clean package: the first-run agents list, adding and switching to an agent, the ask bar, a saved chat, the Model API agent, voice's runtime and models, prepare and shutdown pass.");
 } finally {
 	rmSync(root, { recursive: true, force: true });
 }

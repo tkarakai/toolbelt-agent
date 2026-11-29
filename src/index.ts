@@ -2,15 +2,18 @@
 // another) about the person's tools, through ToolBelt's own MCP server.
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { agentCommand, dataDir, definePlugin, PERSON, type Context, type PluginDefinition } from "@toolbelt/sdk";
+import { existsSync } from "node:fs";
+import { agentCommand, dataDir, definePlugin, payload, PERSON, type Context, type PluginDefinition } from "@toolbelt/sdk";
 import { AGENTS, modelApiCommand, searchPath, which } from "./agents";
 import { connection, resolveConnection, type Draft } from "./connections";
 import { ModelKeeper, NOTIFY_AFTER, type KeepState } from "./keeper";
 import { isLocal, listModels, pingModel, preset, readConfig, type Api, type Config } from "./model-api/config";
 import { AgentSession, PREPARED_AGENT, sweepUnusedSessions, type SessionOptions } from "./session";
 import { customId, exists, findCustom, isCustom, loadSettings, MODEL_API_DEFAULTS, MODEL_API_KEY, SECRET_KEY, saveSettings, secretPrefix, type BuiltInId, type ConnectionId, type ModelApiSettings, type Settings, type Var } from "./settings";
+import { HEARD, Talk } from "./talk";
 import { newId, Threads, titleOf, type Keep } from "./threads";
-import { actions, dirty, floating, FORMS, SUGGESTIONS, type ModelList, type Page, type TestResult } from "./ui";
+import { actions, dirty, floating, FORMS, SUGGESTIONS, type ModelList, type Page, type SpeechModels, type TestResult } from "./ui";
+import { IDLE_CLOSE, LONG_WAITS, type VoiceSettings } from "./settings";
 
 const data = dataDir();
 let settings: Settings = loadSettings(data);
@@ -146,13 +149,63 @@ function persist() {
 	thread = id;
 }
 
-async function ask(text: string) {
-	const answered = session.ask(text);
+async function ask(text: string, spoken = false) {
+	const answered = session.ask(text, { spoken });
 	persist();
 	await answered;
 	persist();
 	// The model just answered: it's loaded, so a keeper backing off can check again now.
 	if (!session.problem && keeper.state.state === "failed") keeper.retry();
+	ctx?.invalidate("floating");
+}
+
+/** The Model API server's address and key: voice speaks through it too. */
+async function speechServer() {
+	const m = settings.modelApi;
+	const url = (m.url.trim() || preset(m.preset).url).replace(/\/+$/, "");
+	return { url, key: (await secret(MODEL_API_KEY).catch(() => null)) ?? "" };
+}
+
+/** Where the voice models and onnxruntime are: the package's payload, or the checkout's when developing. */
+function voicePayload() {
+	try {
+		const p = payload("voice");
+		if (existsSync(p)) return p;
+	} catch {}
+	return join(import.meta.dir, "..", "payload", "voice");
+}
+
+/** Talking to the agent (capability `ui.voice`). */
+const talk = new Talk({
+	dir: join(data, "voice"),
+	payload: voicePayload(),
+	settings: () => settings.voice,
+	server: speechServer,
+	session,
+	ask: (text) => {
+		collapsed = false;
+		page = { view: "chat" };
+		return ask(text, true);
+	},
+	changed,
+	saveVoice: (voice) => save({ ...settings, voice }),
+	log: (line) => console.error(`[agent] ${line}`),
+});
+
+/** The server's speech models, for the voice settings. */
+let speechModels: SpeechModels | null = null;
+async function refreshSpeechModels() {
+	speechModels = { state: "loading" };
+	ctx?.invalidate("floating");
+	try {
+		const server = await speechServer();
+		const { speechModels: list, voices, pickTts } = await import("./voice/speech");
+		const models = await list(server);
+		const tts = settings.voice.tts || pickTts(models.tts);
+		speechModels = { state: "ok", ...models, voices: tts ? await voices(server, tts) : [] };
+	} catch (e) {
+		speechModels = { state: "failed", text: (e as Error).message };
+	}
 	ctx?.invalidate("floating");
 }
 
@@ -360,8 +413,10 @@ export const definition: PluginDefinition = {
 	},
 	stop() {
 		keeper.stop();
+		talk.close();
 		session.close();
 	},
+	voice: talk.handlers,
 	render: {
 		floating: (c) => {
 			// The ask bar offers the recent chats as actions of their own: declare them before they show.
@@ -388,6 +443,7 @@ export const definition: PluginDefinition = {
 				now: Date.now(),
 				keep: keeper.state,
 				waiting: session.chat.waiting,
+				...(c.capabilities.has("ui.voice") ? { voice: { composer: talk.composer(c), models: speechModels, hasVoiceprint: talk.hasVoiceprint, enroll: { composer: talk.enrollComposer(), step: talk.enrollStep() } } } : {}),
 			});
 		},
 	},
@@ -400,6 +456,28 @@ export const definition: PluginDefinition = {
 			page = { view: "chat" };
 			void ask(suggestion ? suggestion.label : String((payload as { text?: string })?.text ?? ""));
 		} else if (name === "stop") session.stop();
+		else if (name === HEARD) talk.overrule();
+		else if (name === "voice-settings") {
+			page = { view: "voice" };
+			if (!speechModels || speechModels.state === "failed") void refreshSpeechModels();
+		} else if (name === "voice-models") void refreshSpeechModels();
+		else if (name === "voice-enroll") page = { view: "voice-enroll" };
+		else if (name === "voice-forget") await talk.forget();
+		else if (name === "voice-record") return false;
+		else if (name === "field" && ((payload as { form?: string })?.form === "voice" || (payload as { form?: string })?.form === "voice-only")) {
+			const { field, value } = payload as { field: string; value: unknown };
+			const v: VoiceSettings = { ...settings.voice };
+			if (field === "on" || field === "onlyMe") v[field] = value === true;
+			else if (field === "stt" || field === "tts" || field === "voice") v[field] = String(value ?? "");
+			else if (field === "longWait" && LONG_WAITS.includes(Number(value))) v.longWait = Number(value);
+			else if (field === "idle" && IDLE_CLOSE.includes(Number(value))) v.idle = Number(value);
+			else return false;
+			// Another voice model: its own voices.
+			if (field === "tts") v.voice = "";
+			save({ ...settings, voice: v });
+			talk.updated();
+			if (field === "tts") void refreshSpeechModels();
+		}
 		else if (name === "new-chat") {
 			newChat();
 			page = { view: "chat" };
@@ -452,9 +530,11 @@ export const definition: PluginDefinition = {
 		} else if (name === "field" && page.view === "agent" && page.id === "model-api") {
 			const { form, field, value } = payload as { form: string; field: string; value: unknown };
 			if (field === "key" && form === "model-api") {
-				// ToolBelt saved or removed the key in the Keychain: the server may list other models.
+				// ToolBelt saved or removed the key in the Keychain: the server may list other models, and a
+				// session opened ahead of the question has the old key.
 				delete tests["model-api"];
 				void refreshModels(true);
+				if (settings.active === "model-api") void prepare(true);
 			} else if ((form === "model-api" || form === "model-api-advanced") && field in MODEL_API_DEFAULTS) {
 				const next = { ...modelApiDraft(), [field]: field === "keepLoaded" ? (value === true ? "on" : "") : String(value ?? "") };
 				// Another server: its own usual address.

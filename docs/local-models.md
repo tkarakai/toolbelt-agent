@@ -228,6 +228,24 @@ settings).
    2026-11-27 oMLX kept listing the model as loaded after its engine exited and only reloaded it on
    the next request. Model API's **Keep the model loaded** makes that request every minute.
 
+### Voice
+
+Talking to the agent (gear → Voice) uses the Model API server's address and key for speech, with
+any agent in use:
+
+- **Speech-to-text:** Parakeet TDT 0.6B v3 (`parakeet-tdt-0.6b-v3` in oMLX). On the voice lab's
+  recordings it got 9.3% of words wrong in 34 ms, against Apple's speech recognizer's 15.8% in
+  124 ms. Whisper models work too, slower.
+- **Text-to-speech:** Kokoro 82M (`Kokoro-82M-bf16`), voice `af_heart` by default. oMLX streams
+  it: the first sound of a sentence is ready in about 75 ms.
+- **The model:** a reply's first words come about 1.2 s after you stop talking with a 27B model
+  that's loaded and has the conversation in its prompt cache (measured 2026-11-29 through the
+  Model API agent); the first question after the model loads waits for loading (10 s here). Turn
+  on **Keep the model loaded**, and pin the speech models too.
+
+The Voice page lists the server's speech models (`/v1/models/status` on oMLX). With nothing chosen
+it picks Parakeet and Kokoro when the server has them.
+
 ### llama.cpp (not yet tested)
 
 `llama-server` has an Anthropic Messages endpoint in recent versions. To fill in once measured:
