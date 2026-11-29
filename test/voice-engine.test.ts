@@ -1,13 +1,14 @@
 // The voice engine with stand-ins for the models: loud audio is speech, the turn model says
 // "finished", speech-to-text returns the scripted words, speaking produces 0.1 s per phrase.
 import { describe, expect, test } from "bun:test";
-import { VoiceEngine, type AnswerEvent, type EngineConfig, type EngineOut } from "../src/voice/engine";
+import { ACKS, HERE, QUEUED, STILL, VoiceEngine, WAITING, type AnswerEvent, type EngineConfig, type EngineOut } from "../src/voice/engine";
 
 const RATE = 16000;
 const loud = (s: number) => new Float32Array(Math.round(s * RATE)).fill(0.5);
 const quiet = (s: number) => new Float32Array(Math.round(s * RATE));
 
-function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void> }) {
+function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; stream?: (text: string, signal: AbortSignal) => AsyncIterable<AnswerEvent>; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void> }) {
+	const spoken: string[] = [];
 	const out: EngineOut[] = [];
 	const asked: { text: string; continues: boolean }[] = [];
 	let clock = 0;
@@ -17,13 +18,18 @@ function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; 
 		smart: { predict: async () => ({ complete: true, probability: 0.95, featuresMs: 0, inferenceMs: 0 }) },
 		speech: {
 			transcribe: async () => ({ text: said[0] ?? "", ms: 1 }),
-			speak: async (_text, { onAudio, signal }) => {
+			speak: async (text, { onAudio, signal }) => {
+				spoken.push(text);
 				if (!signal.aborted) onAudio(new Float32Array(2400).fill(0.1), 24000);
 			},
 		},
 		answer: async function* (text, { signal, continues }) {
 			asked.push({ text, continues });
 			said.shift();
+			if (o.stream) {
+				yield* o.stream(text, signal);
+				return;
+			}
 			if (o.slowAnswer) await o.slowAnswer;
 			for (const e of o.answer?.(text) ?? [{ kind: "text", text: "Three tasks are overdue. The oldest is the roofer." } as AnswerEvent]) {
 				if (signal.aborted) return;
@@ -43,7 +49,7 @@ function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; 
 		}
 		await settle();
 	};
-	return { engine, out, asked, feed, advance: (ms: number) => (clock += ms) };
+	return { engine, out, asked, spoken, feed, advance: (ms: number) => (clock += ms) };
 }
 const settle = async () => {
 	for (let i = 0; i < 30; i++) await new Promise((r) => setTimeout(r, 1));
@@ -104,10 +110,123 @@ describe("the voice engine", () => {
 		h.engine.close();
 	});
 
-	test("a tool call before any words says what it's checking", async () => {
-		const h = harness({ said: ["What's overdue?"], answer: () => [{ kind: "tool", plugin: "ontrack" }, { kind: "text", text: "Two tasks." }] });
+	test("a tool call before any words gets a short acknowledgement, never the plugin's name, and not the same twice running", async () => {
+		const h = harness({ said: ["What's overdue?", "And tomorrow?"], answer: () => [{ kind: "tool", plugin: "ontrack" }, { kind: "text", text: "Two tasks." }] });
 		await h.feed(concat(loud(1), quiet(0.5)));
 		expect(clips(h.out)).toEqual(["t1.1", "t1.2"]);
+		expect(ACKS).toContain(h.spoken[0]!);
+		expect(h.spoken[0]).not.toMatch(/ontrack/i);
+		const picks = new Set(Array.from({ length: 40 }, () => h.engine.pick(ACKS)));
+		expect(picks.size).toBeGreaterThan(5);
+		let last = "";
+		for (let i = 0; i < 20; i++) {
+			const p = h.engine.pick(ACKS);
+			expect(p).not.toBe(last);
+			last = p;
+		}
+		expect(ACKS.length).toBeGreaterThanOrEqual(10);
+		h.engine.close();
+	});
+
+	test("“are you still there?” while it works: “still on it”, and the work goes on", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((r) => (release = r));
+		const h = harness({
+			said: ["Make a due date tomorrow.", "Are you still there?"],
+			stream: async function* () {
+				yield { kind: "tool" };
+				await gate;
+				yield { kind: "text", text: "Done, it's due tomorrow." };
+			},
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.engine.played("t1.1", "played"); // "One sec."
+		await h.feed(concat(loud(0.9), quiet(0.6)));
+		expect(h.asked).toHaveLength(1);
+		expect(STILL).toContain(h.spoken.at(-1)!);
+		expect(types(h.out)).not.toContain("flush");
+		release();
+		await settle();
+		expect(h.spoken.at(-1)).toBe("Done, it's due tomorrow.");
+		h.engine.close();
+	});
+
+	test("a check-in while nothing is going on: “I'm here”", async () => {
+		const h = harness({ said: ["Hello?"] });
+		await h.feed(concat(loud(0.6), quiet(2)));
+		expect(h.asked).toEqual([]);
+		expect(HERE).toContain(h.spoken.at(-1)!);
+		h.engine.close();
+	});
+
+	test("a request while the agent acts is done next instead of cancelling its work", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((r) => (release = r));
+		let first = true;
+		const h = harness({
+			said: ["Make it due tomorrow.", "Then set it to high priority."],
+			stream: async function* () {
+				const mine = first;
+				first = false;
+				yield { kind: "tool" };
+				if (mine) await gate;
+				yield { kind: "text", text: mine ? "Done." : "High priority it is." };
+			},
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.advance(5000);
+		await h.feed(concat(loud(1.2), quiet(0.6)));
+		expect(h.asked.map((a) => a.text)).toEqual(["Make it due tomorrow."]);
+		expect(QUEUED).toContain(h.spoken.at(-1)!);
+		expect(types(h.out)).not.toContain("cut");
+		release();
+		await settle();
+		expect(h.asked.map((a) => a.text)).toEqual(["Make it due tomorrow.", "Then set it to high priority."]);
+		h.engine.close();
+	});
+
+	test("“stop” still stops it while it acts", async () => {
+		const h = harness({
+			said: ["Make it due tomorrow.", "Stop."],
+			stream: async function* (_t, signal) {
+				yield { kind: "tool" };
+				await new Promise<void>((r) => signal.addEventListener("abort", () => r()));
+			},
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.advance(5000);
+		await h.feed(concat(loud(0.5), quiet(0.6)));
+		expect(types(h.out)).toContain("cut");
+		h.engine.close();
+	});
+
+	test("waiting for an approval: it asks for the OK on the screen, once", async () => {
+		const h = harness({ said: ["Filter OnTrack to overdue."], answer: () => [{ kind: "tool" }, { kind: "waiting", on: true }, { kind: "waiting", on: false }, { kind: "waiting", on: true }] });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		expect(h.spoken.filter((t) => WAITING.includes(t))).toHaveLength(1);
+		h.engine.close();
+	});
+
+	test("a long quiet stretch while it works: “still on it”", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((r) => (release = r));
+		const h = harness({
+			said: ["Clean up my tasks."],
+			config: { stillFirstMs: 300, stillAgainMs: 600, ack: false },
+			stream: async function* () {
+				yield { kind: "tool" };
+				await gate;
+				yield { kind: "text", text: "All done." };
+			},
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await new Promise((r) => setTimeout(r, 700));
+		expect(h.spoken.filter((t) => STILL.includes(t))).toHaveLength(1);
+		for (const c of clips(h.out)) h.engine.played(c, "played");
+		await new Promise((r) => setTimeout(r, 1000));
+		expect(h.spoken.filter((t) => STILL.includes(t))).toHaveLength(2);
+		release();
+		await settle();
 		h.engine.close();
 	});
 

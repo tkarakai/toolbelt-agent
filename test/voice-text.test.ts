@@ -91,3 +91,10 @@ describe("waitAfterPause", () => {
 	test("clearly unfinished: long wait", () => expect(waitAfterPause(0.05, null, o).waitMs).toBe(4500));
 	test("unsure: the usual 2.5 s", () => expect(waitAfterPause(0.35, "unknown", o).waitMs).toBe(2500));
 });
+
+describe("check-ins", () => {
+	test("“are you still there?” and the like are check-ins, not requests", () => {
+		for (const t of ["Are you still there?", "Are you still thinking?", "You there?", "Hello?", "Still working?", "What's taking so long?", "Um, are you still here?", "Is anyone there?", "Can you hear me?"]) expect(heardAs(t).kind).toBe("check-in");
+		for (const t of ["Are you able to set a due date?", "Is there anything overdue?", "Hello, what's overdue today?", "Still waiting on the roofer task?"]) expect(heardAs(t).kind).not.toBe("check-in");
+	});
+});

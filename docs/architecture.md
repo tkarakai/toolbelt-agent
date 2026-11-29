@@ -300,24 +300,33 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     and Smart Turn's confidence choose the wait (0, 0.6, 1.5, 2.5 or `longWait`), and the pause's
     words are the turn's transcript when nothing more is said.
   - `text.ts`'s `heardAs`: fillers, backchannels, lone words and fragments get no answer; "stop"
-    stops.
+    stops; check-ins ("Are you still there?", "Hello?", `isCheckIn`) are answered by the voice.
   - `speaker.ts` and `fbank.ts`: the CAM++ voiceprint (Kaldi fbank in TypeScript), cosine against
     the enrolled one, threshold 0.5 (0.2 under 1.5 s of speech, a short continuation scored with
     the turn it continues); "stop" works for anyone.
   - `speech.ts`: speech-to-text (`/audio/transcriptions`) and streamed text-to-speech
     (`/audio/speech`, a WAV header then PCM) on the Model API server's address and key.
-  - `engine.ts`: replies run beside turn detection; talking over it ducks, 0.6 s of the person's
-    voice stops it (the full voiceprint bar), and picking up again before the reply could be heard
-    joins both parts. Answers are split into phrases (`PhraseSplitter`) and spoken as they stream;
-    "Checking OnTrack." when a tool runs before any words.
+  - `engine.ts`: replies run beside turn detection. Talking over the spoken answer ducks it, and
+    0.6 s of the person's voice stops it (the full voiceprint bar). While the agent works silently
+    nothing is stopped until the turn is heard: a check-in gets "Still on it." (`STILL`) and the work
+    goes on; a request replaces the turn while the agent is only thinking, but once it acts (a tool
+    call or an approval wait) it's queued and asked when the turn ends ("Got it, I'll do that
+    next.", `QUEUED`); "stop" stops either way. Picking up again before the reply could be heard,
+    and before the agent acts, joins both parts. Answers are split into phrases
+    (`PhraseSplitter`) and spoken as they stream. The voice's own phrases (`local`; never part of
+    what `cut` reports): a short acknowledgement when the agent starts working before saying
+    anything (`ACKS`, 14 variations, never the same twice running), "I need your OK on the screen"
+    once per approval wait (`WAITING`, at most every 20 s), "Still on it." after 8 s of quiet while
+    it works and every 15 s after (`stillFirstMs`, `stillAgainMs`), and "I'm here." for a check-in
+    while idle (`HERE`).
   - `runtime.ts`: loads onnxruntime from the payload (or the dependency when developing) and finds
     the models. Nothing is downloaded at runtime.
 - **The controller** (`src/talk.ts`) starts an engine per voice session (the models load on the
   first one), feeds it the session's audio, plays its clips with `ctx.voice`, and answers a turn by
   asking it in the chat (`AgentSession.ask(text, { spoken: true })`, which adds `SPOKEN`, asking for
   a short plain answer) while listening to the session's updates (`AgentSession.listen`): message
-  chunks, tool calls (`rawInput.plugin` for "Checking …") and approval waits (`Chat.waiting`, shown
-  as `waiting`). A barge-in stops the agent (`session/cancel`) and marks the answer with what was
+  chunks, tool calls and approval waits (`Chat.waiting`, shown as `waiting`; `show_screen` counts
+  as an approval tool, since it asks when there's no grant). A barge-in stops the agent (`session/cancel`) and marks the answer with what was
   heard (`Chat.cut`); a joined turn takes back the question it continues (`Chat.retract`). Spoken
   questions show as "You · spoken". Notes: "Not your voice" with **That was me** (`voice-heard`,
   which answers the refused turn) and "Not answered: “…”", for 5 s.

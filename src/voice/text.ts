@@ -193,7 +193,27 @@ const ANSWER = new Set(["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "no",
 const STOP = new Set(["stop", "cancel", "quiet", "shush", "enough", "nevermind", "never", "mind", "wait", "pause", "hold", "on", "please", "that's", "thats", "it", "ok", "okay"]);
 const FUNCTION_WORDS = new Set(["i", "if", "and", "but", "so", "the", "a", "an", "to", "what", "how", "can", "is", "it", "you", "my", "me", "we", "or", "of", "in", "for", "do", "does", "are", "when", "where", "which", "who", "why", "then", "because", "like"]);
 
-export type Heard = { kind: "request" | "filler" | "backchannel" | "fragment" | "stop" | "empty"; reason: string };
+export type Heard = { kind: "request" | "filler" | "backchannel" | "fragment" | "stop" | "check-in" | "empty"; reason: string };
+
+/**
+ * "Are you still there?", "Still thinking?", "Hello?": the person checking whether it's working.
+ * Answered by the voice itself ("Still on it."), without stopping what the agent is doing.
+ */
+const CHECK_IN = [
+	/^(hello|hey|hi)( there)?$/,
+	/^(are )?(you|ya) (still )?(there|here|with me|around|awake|listening|alive|ok|okay)$/,
+	/^(are )?(you|ya) (still )?(thinking|working|on it|busy|going|doing it)$/,
+	/^(is )?(any ?(one|body)|some ?(one|body)) (still )?(there|here|home)$/,
+	/^(still )?(thinking|working|there|here|on it|going)$/,
+	/^(what'?s|what is) taking (so|this) long$/,
+	/^(how'?s|how is) it going$/,
+	/^(did you|have you) (hear|get) (me|that)$/,
+	/^(can you hear me|is (it|this) (still )?working)$/,
+];
+export function isCheckIn(words: string[]) {
+	const text = words.filter((w) => !FILLER.has(w)).join(" ").replace(/^(so|okay|ok|um|uh|and|hey) /, "");
+	return words.length <= 8 && CHECK_IN.some((r) => r.test(text));
+}
 
 /**
  * Sorts a transcript before the model sees it: fillers ("um", "mm-hmm"), backchannels ("yeah",
@@ -207,6 +227,7 @@ export function heardAs(transcript: string, ctx: { asked?: boolean; names?: stri
 	if (!words.length) return { kind: "empty", reason: "no words" };
 	const joined = words.join("");
 	if (words.every((w) => FILLER.has(w)) || FILLER.has(joined)) return { kind: "filler", reason: `“${transcript.trim()}” is a filler` };
+	if (isCheckIn(words)) return { kind: "check-in", reason: `“${transcript.trim()}” checks it's still working` };
 	if (words.length <= 4 && words.every((w) => STOP.has(w)) && words.some((w) => ["stop", "cancel", "quiet", "shush", "enough", "nevermind", "mind", "wait", "pause", "hold"].includes(w)))
 		return { kind: "stop", reason: `“${transcript.trim()}” means stop` };
 	if (words.every((w) => FILLER.has(w) || BACKCHANNEL.has(w))) {
