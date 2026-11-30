@@ -90,11 +90,48 @@ describe("the voice engine", () => {
 		await h.feed(loud(0.3));
 		expect(h.out.some((m) => m.type === "duck" && m.on)).toBe(true);
 		await h.feed(loud(0.5));
+		expect(types(h.out)).not.toContain("flush"); // could still be a "yeah"
+		await h.feed(loud(0.5));
 		expect(types(h.out)).toContain("flush");
 		expect(h.out.find((m) => m.type === "cut")).toMatchObject({ turn: 1, spoken: "Three tasks are overdue." });
 		await h.feed(quiet(0.5));
 		expect(h.asked.at(-1)).toEqual({ text: "Just the roofer one, when was it added?", continues: false });
 		h.engine.close();
+	});
+
+	test("a “yeah” over the voice lowers it, then lets it go on", async () => {
+		const h = harness({ said: ["What's overdue in Houses?", "Yeah."] });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.engine.played("t1.1", "played");
+		h.advance(2000);
+		await h.feed(concat(loud(0.7), quiet(0.5)));
+		expect(h.out.some((m) => m.type === "duck" && m.on)).toBe(true);
+		expect(types(h.out)).not.toContain("flush");
+		expect(types(h.out)).not.toContain("cut");
+		expect(states(h.out).at(-1)).toBe("speaking");
+		expect(h.out.filter((m) => m.type === "duck").at(-1)).toMatchObject({ on: false });
+		expect(h.asked).toHaveLength(1);
+		h.engine.close();
+	});
+
+	test("“yeah” answers a question only once the question has been heard", async () => {
+		const answer = () => [{ kind: "text", text: "Yes, I'm here. The task is started. What would you like to do next?" } as AnswerEvent];
+		const early = harness({ said: ["Did you start the task?", "Yeah."], answer });
+		await early.feed(concat(loud(1), quiet(0.5)));
+		early.engine.played("t1.1", "played"); // only "Yes, I'm here." so far
+		early.advance(2000);
+		await early.feed(concat(loud(0.7), quiet(0.5)));
+		expect(early.asked).toHaveLength(1);
+		expect(early.out.find((m) => m.type === "ignored")).toMatchObject({ text: "Yeah." });
+		early.engine.close();
+
+		const late = harness({ said: ["Did you start the task?", "Yeah."], answer });
+		await late.feed(concat(loud(1), quiet(0.5)));
+		for (const c of clips(late.out)) late.engine.played(c, "played");
+		late.advance(2000);
+		await late.feed(concat(loud(0.7), quiet(0.5)));
+		expect(late.asked.map((a) => a.text)).toEqual(["Did you start the task?", "Yeah."]);
+		late.engine.close();
 	});
 
 	test("carrying on before the answer could be heard joins both parts", async () => {

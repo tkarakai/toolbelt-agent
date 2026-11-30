@@ -166,6 +166,11 @@ export class TurnDetector {
 		return this.inTurn;
 	}
 
+	/** How long the person has been speaking in the turn being heard, pauses left out. */
+	get voicedMs() {
+		return this.inTurn ? this.speechMs : 0;
+	}
+
 	/** The speech so far in the turn being heard (pre-roll included). */
 	currentAudio(): Float32Array {
 		return flatten(this.turn);

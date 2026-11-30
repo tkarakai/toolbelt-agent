@@ -40,6 +40,11 @@ export type EngineConfig = {
 	/** Quiet while the agent works before it says it's still on it, then between reminders. */
 	stillFirstMs: number;
 	stillAgainMs: number;
+	/**
+	 * Talking over the voice stops it once you've spoken this long. Shorter speech ("yeah", "okay")
+	 * only lowers it until it's heard: a request then stops it, an acknowledgement lets it go on.
+	 */
+	bargeInMs: number;
 };
 
 export const ENGINE_DEFAULTS: EngineConfig = {
@@ -55,6 +60,7 @@ export const ENGINE_DEFAULTS: EngineConfig = {
 	ack: true,
 	stillFirstMs: 8000,
 	stillAgainMs: 15000,
+	bargeInMs: 1200,
 };
 
 /** What the answer stream says: text to speak as it's written, a tool starting, or an approval being waited for. */
@@ -163,7 +169,8 @@ export class VoiceEngine {
 	/** Clips sent and not reported played or stopped yet. */
 	private outstanding = new Set<string>();
 	private ducked = false;
-	private tentative: { startClock: number } | null = null;
+	/** Speech while the voice speaks or the agent works: `checked` once it was long enough to stop the voice. */
+	private tentative: { startClock: number; checked?: boolean } | null = null;
 	private speechStartAt = 0;
 	private turnId = 0;
 	private closed = false;
@@ -257,6 +264,16 @@ export class VoiceEngine {
 		void this.accept(++this.turnId, r.text, r.audio, r.endClock, { endReason: "overruled", speechSeconds: r.audio.length / RATE, sttReused: true, sttMs: 0 }, null);
 	}
 
+	/**
+	 * The voice's last words the person has heard: what has played of the current answer (once it
+	 * has started speaking), else the last answer. A "yeah" right after "Yes, I'm here." doesn't
+	 * answer the question still to come.
+	 */
+	private lastHeard(): string {
+		const said = [...(this.current?.phrases.values() ?? [])].filter((p) => !p.local);
+		return said.length ? said.filter((p) => p.played).map((p) => p.text).join(" ") : this.lastAnswer;
+	}
+
 	/** Stops the reply in flight and whatever is playing. */
 	interrupt(reason: string) {
 		const cur = this.current;
@@ -332,12 +349,10 @@ export class VoiceEngine {
 				} else this.tentative = null;
 				this.holding = false;
 			} else if (e.kind === "speech-confirmed") {
-				// Talking over the voice stops it; talking while the agent works silently is decided
-				// once the turn is heard (a check-in, a request to queue, or one that replaces it).
-				const resumed = !!this.tentative && this.resumes(this.tentative.startClock, this.speechStartAt);
-				if (this.tentative && (resumed || (this.outstanding.size > 0 && !!this.current?.audibleAt)) && (await this.soundsLikeMe(this.detector.currentAudio()))) {
-					this.interrupt(resumed ? "resumed" : "barge-in");
-				}
+				// Carrying on with the turn just ended stops its answer at once. Talking over the voice
+				// stops it after bargeInMs (below); talking while the agent works silently is decided once
+				// the turn is heard (a check-in, a request to queue, or one that replaces it).
+				if (this.tentative && this.resumes(this.tentative.startClock, this.speechStartAt) && (await this.soundsLikeMe(this.detector.currentAudio()))) this.interrupt("resumed");
 			} else if (e.kind === "speech-cancel") {
 				if (this.tentative && this.ducked) this.duck(false);
 				this.tentative = null;
@@ -359,6 +374,11 @@ export class VoiceEngine {
 					startAt: this.speechStartAt,
 				});
 			}
+		}
+		// Long enough over the voice to be more than "yeah": it stops.
+		if (this.tentative && this.outstanding.size > 0 && this.current?.audibleAt !== undefined && this.detector.voicedMs >= this.config.bargeInMs && !this.tentative.checked) {
+			this.tentative.checked = true;
+			if (await this.soundsLikeMe(this.detector.currentAudio())) this.interrupt("barge-in");
 		}
 		this.show();
 	}
@@ -415,7 +435,7 @@ export class VoiceEngine {
 		const text = stt.text.trim();
 		const base = { endReason: t.endReason, speechSeconds: audio.length / RATE, silenceMs: t.silenceMs, sttReused: t.transcript !== undefined, sttMs: performance.now() - t0 };
 		let heard: Heard | { kind: "not-me"; reason: string } = this.config.ignoreNoise
-			? heardAs(text, { asked: this.lastAnswer.trim().endsWith("?"), names: Object.values(this.d.names ?? {}) })
+			? heardAs(text, { asked: this.lastHeard().trim().endsWith("?"), names: Object.values(this.d.names ?? {}) })
 			: { kind: text ? "request" : "empty", reason: "" };
 		// "Stop" works for anyone: stopping is harmless, and a missed "stop" is the worst miss.
 		if (speaker && speaker.score < speaker.threshold && heard.kind !== "empty" && heard.kind !== "stop") heard = { kind: "not-me", reason: "doesn't sound like you" };

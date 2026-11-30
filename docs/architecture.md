@@ -334,7 +334,9 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   - `speech.ts`: speech-to-text (`/audio/transcriptions`) and streamed text-to-speech
     (`/audio/speech`, a WAV header then PCM) on the Model API server's address and key.
   - `engine.ts`: replies run beside turn detection. Talking over the spoken answer ducks it, and
-    0.6 s of the person's voice stops it (the full voiceprint bar). While the agent works silently
+    1.2 s of the person's voice stops it (`bargeInMs`, the full voiceprint bar); shorter speech is
+    decided once heard, so "yeah" lets the answer go on and a request stops it. "Yeah" or "sure"
+    counts as answering only a question the person has heard play (`lastHeard`). While the agent works silently
     nothing is stopped until the turn is heard: a check-in gets "Still on it." (`STILL`) and the work
     goes on; a request replaces the turn while the agent is only thinking, but once it acts (a tool
     call or an approval wait) it's queued and asked when the turn ends ("Got it, I'll do that
