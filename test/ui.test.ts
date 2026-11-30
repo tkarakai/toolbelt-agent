@@ -349,3 +349,19 @@ test("the chat's title says when the agent is catching up on the conversation", 
 	const t = view({ status: "working", compacting: true, messages: [{ role: "user", text: "hi" }] });
 	expect(t.subtitle).toBe("Claude Code · catching up on the conversation…");
 });
+
+test("the chat's title shows how full the agent's context is, once an answer reported it", () => {
+	const messages = [{ role: "user" as const, text: "hi" }, { role: "assistant" as const, text: "Hello." }];
+	expect(view({ messages }).subtitle).toBe("Claude Code");
+	expect(view({ messages, usage: { used: 12_100, size: 32_000 } }).subtitle).toBe("Claude Code · context 38%");
+	expect(view({ messages, usage: { used: 40_000, size: 32_000 } }).subtitle).toBe("Claude Code · context 100%");
+	// The bar too; while working, the title says what it's doing instead.
+	expect(view({ messages, collapsed: true, usage: { used: 16_000, size: 32_000 } }).subtitle).toBe("Claude Code · context 50%");
+	expect(view({ messages, status: "working", usage: { used: 16_000, size: 32_000 } }).subtitle).toBe("Claude Code · working…");
+});
+
+test("a problem shows in the bar too (voice only keeps the window a bar)", () => {
+	const t = view({ messages: [{ role: "user", text: "hi" }], collapsed: true, problem: { text: "Agents can't reach ToolBelt yet." } });
+	expect(t.mode).toBe("bar");
+	expect(t.children).toContainEqual({ type: "text", text: "Agents can't reach ToolBelt yet.", tone: "danger" });
+});

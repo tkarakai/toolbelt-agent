@@ -378,11 +378,14 @@ export class ModelApiAgent {
 		this.stream(chat, textOf(partial), thoughtOf(partial));
 	}
 
-	/** The size of the request an answer came from: what an idle summary is decided on. */
+	/** The size of the request an answer came from: what an idle summary is decided on, and what the plugin shows. */
 	private usage(chat: Chat, e: Entry) {
 		if (e.kind !== "pi.assistant") return;
 		const total = (e.model?.[0] as { usage?: { totalTokens?: number } } | undefined)?.usage?.totalTokens;
-		if (typeof total === "number" && total > 0) chat.tokens = total;
+		if (typeof total !== "number" || total <= 0) return;
+		chat.tokens = total;
+		// How full the context is (ACP's usage_update), for the plugin's indicator.
+		chat.report?.({ sessionUpdate: "usage_update", used: total, size: this.config.context });
 	}
 
 	private entry(chat: Chat, e: Entry) {

@@ -15,7 +15,7 @@
 import type { VoiceState } from "@toolbelt/sdk";
 import { concat, resample } from "./audio.ts";
 import { cosine, type SpeakerEncoder, trimSilence } from "./speaker.ts";
-import { heardAs, PhraseSplitter, speakable, type Heard } from "./text.ts";
+import { echoes, heardAs, PhraseSplitter, speakable, type Heard } from "./text.ts";
 import { type PauseRecord, type SileroVad, type SmartTurn, TurnDetector } from "./turn.ts";
 
 export type EngineConfig = {
@@ -88,7 +88,7 @@ export type TurnSummary = {
 	silenceMs?: number;
 	sttReused: boolean;
 	sttMs: number;
-	heard: Heard["kind"] | "not-me";
+	heard: Heard["kind"] | "not-me" | "echo";
 	speaker?: { score: number; threshold: number };
 	continues?: number;
 	firstPhraseMs: number | null;
@@ -150,6 +150,10 @@ type Live = {
 };
 
 const RATE = 16000;
+/** A refused turn this recent is answered when the person asks "are you there?". */
+const REFUSED_RECENT_MS = 20_000;
+/** Speech that ends this soon after the voice last played can still be its echo. */
+const ECHO_MS = 2500;
 const OUT_RATE = 24000;
 
 /** What it says when the agent starts working before it has said anything. */
@@ -162,6 +166,8 @@ export const WAITING = ["I need your OK on the screen.", "Tap Allow on the scree
 export const CATCHING_UP = ["Give me a moment, I'm catching up on our conversation.", "One moment, I'm going over our conversation so far.", "Bear with me, I'm tidying up my notes on this chat.", "Just a moment, I'm catching up on what we've covered."];
 /** "Are you there?" while nothing is going on. */
 export const HERE = ["I'm here.", "Yes, I'm listening.", "I'm here, go ahead.", "Still here."];
+/** Before the conversation ends itself after quiet. */
+export const BYE = "I'll stop listening for now.";
 /** A request while the agent is in the middle of acting: it's done next. */
 export const QUEUED = ["Okay, right after this.", "Got it, I'll do that next.", "Sure, after this one.", "Noted, that's next."];
 
@@ -189,7 +195,13 @@ export class VoiceEngine {
 	private catchingUp = false;
 	private shown = "";
 	/** Turns the voice check refused, for "That was me". */
-	private refused = new Map<number, { text: string; audio: Float32Array; endClock: number }>();
+	private refused = new Map<number, { text: string; audio: Float32Array; endClock: number; at: number }>();
+	/** When a clip last finished playing (an echo of it can still arrive). */
+	private lastPlayedAt = -Infinity;
+	/** Words the voice said lately (its answer and its own phrases), to tell its echo from the person. */
+	private said: { text: string; at: number }[] = [];
+	/** Saying goodbye before ending after quiet: it ends once this clip has played. */
+	private byeClip: string | null = null;
 	/** A request made while the agent was acting: asked once it's done. */
 	private queued: { id: number; text: string; audio: Float32Array; endClock: number; base: Omit<TurnSummary, "id" | "heard" | "firstPhraseMs" | "firstAudioMs" | "interrupted">; speaker: { score: number; threshold: number } | null } | null = null;
 	private local: { n: number; abort: AbortController | null } = { n: 0, abort: null };
@@ -258,6 +270,12 @@ export class VoiceEngine {
 		const phrase = this.current?.phrases.get(clip);
 		if (phrase && outcome === "played") phrase.played = true;
 		if (!this.outstanding.size) this.ducked = false;
+		this.lastPlayedAt = this.now();
+		if (clip === this.byeClip) {
+			this.byeClip = null;
+			if (!this.closed) this.d.out({ type: "end", reason: "quiet" });
+			return;
+		}
 		this.touch();
 		this.show();
 	}
@@ -268,6 +286,15 @@ export class VoiceEngine {
 		if (!r || this.closed) return;
 		this.refused.delete(turn);
 		void this.accept(++this.turnId, r.text, r.audio, r.endClock, { endReason: "overruled", speechSeconds: r.audio.length / RATE, sttReused: true, sttMs: 0 }, null);
+	}
+
+	/** Speech while the voice plays (or just after) that is mostly its own words. */
+	private echo(text: string): boolean {
+		const now = this.now();
+		if (!this.outstanding.size && now - this.lastPlayedAt > ECHO_MS) return false;
+		this.said = this.said.filter((s) => now - s.at < 60_000);
+		const said = [...this.said.map((s) => s.text), ...[...(this.current?.phrases.values() ?? [])].map((p) => p.text)].join(" ");
+		return echoes(text, said);
 	}
 
 	/**
@@ -307,6 +334,7 @@ export class VoiceEngine {
 	}
 
 	private touch() {
+		this.byeClip = null;
 		this.lastActivity = this.now();
 	}
 
@@ -335,6 +363,18 @@ export class VoiceEngine {
 		if (!ms || this.closed || this.busy || this.detector.active || this.waiting || this.muted) return;
 		if (this.now() - this.lastActivity >= ms) {
 			this.lastActivity = Infinity; // once, until something happens again
+			void this.sayBye();
+		}
+	}
+
+	/** Says it stops listening, then ends once that has played (at once if it couldn't say it). */
+	private async sayBye() {
+		const clip = `l${++this.local.n}`;
+		this.byeClip = clip;
+		const started = await this.speakLocal(BYE, clip);
+		// Unless something happened meanwhile (the person spoke), it ends without the goodbye.
+		if (!started && this.byeClip === clip && !this.closed) {
+			this.byeClip = null;
 			this.d.out({ type: "end", reason: "quiet" });
 		}
 	}
@@ -463,12 +503,26 @@ export class VoiceEngine {
 		let heard: Heard | { kind: "not-me"; reason: string } = this.config.ignoreNoise
 			? heardAs(text, { asked: this.lastHeard().trim().endsWith("?"), names: Object.values(this.d.names ?? {}) })
 			: { kind: text ? "request" : "empty", reason: "" };
+		// Its own voice, picked up by the microphone (a phone's speaker, no echo cancelling): ignored
+		// without a note, and never answered when the person then asks whether it's there.
+		if (this.echo(text)) {
+			this.d.out({ type: "turn", summary: { id, ...base, heard: "echo", ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
+			this.show();
+			return;
+		}
 		// "Stop" works for anyone: stopping is harmless, and a missed "stop" is the worst miss.
 		if (speaker && speaker.score < speaker.threshold && heard.kind !== "empty" && heard.kind !== "stop") heard = { kind: "not-me", reason: "doesn't sound like you" };
 		// A continuation is judged together with what came before ("…please. What" + "is it?").
 		if (resumed && heard.kind !== "not-me" && heard.kind !== "empty" && heard.kind !== "stop") heard = { kind: "request", reason: "continues the last turn" };
 		if (heard.kind === "check-in") {
 			this.d.out({ type: "turn", summary: { id, ...base, heard: heard.kind, ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
+			// "Are you there?" (in your voice) right after a turn the voice check refused: that turn
+			// was most likely yours, so it's answered now.
+			const last = [...this.refused].at(-1);
+			if (last && !this.busy && this.now() - last[1].at < REFUSED_RECENT_MS) {
+				this.overrule(last[0]);
+				return;
+			}
 			this.checkIn();
 			this.touch();
 			this.show();
@@ -480,7 +534,7 @@ export class VoiceEngine {
 			if (heard.kind === "stop") this.interrupt("stop");
 			else if (this.ducked) this.duck(false);
 			if (heard.kind === "not-me") {
-				this.refused.set(id, { text, audio, endClock: t.endClock });
+				this.refused.set(id, { text, audio, endClock: t.endClock, at: this.now() });
 				while (this.refused.size > 5) this.refused.delete(this.refused.keys().next().value!);
 			}
 			if (heard.kind !== "empty" && heard.kind !== "stop") this.d.out({ type: "ignored", turn: id, reason: heard.kind === "not-me" ? "not-me" : "noise", text });
@@ -540,6 +594,7 @@ export class VoiceEngine {
 				const { text, local } = next;
 				const clip = `t${id}.${++n}`;
 				live.phrases.set(clip, { text, played: false, local });
+				this.said.push({ text, at: this.now() });
 				let started = false;
 				try {
 					await this.d.speech.speak(text, {
@@ -657,10 +712,10 @@ export class VoiceEngine {
 	}
 
 	/** Says something of its own outside an answer. */
-	private async speakLocal(text: string) {
+	private async speakLocal(text: string, clip = `l${++this.local.n}`): Promise<boolean> {
 		const abort = new AbortController();
 		this.local.abort = abort;
-		const clip = `l${++this.local.n}`;
+		this.said.push({ text, at: this.now() });
 		let started = false;
 		try {
 			await this.d.speech.speak(text, {
@@ -677,6 +732,7 @@ export class VoiceEngine {
 			});
 		} catch {}
 		if (started && !abort.signal.aborted) this.d.out({ type: "play", clip, pcm: new Int16Array(0), rate: OUT_RATE, last: true });
+		return started && !abort.signal.aborted;
 	}
 }
 

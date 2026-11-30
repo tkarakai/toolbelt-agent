@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { heardAs, PhraseSplitter, speakable, textCompleteness, waitAfterPause, wer } from "../src/voice/text";
+import { echoes, heardAs, PhraseSplitter, speakable, textCompleteness, waitAfterPause, wer } from "../src/voice/text";
 
 test("WER ignores case, punctuation and number words", () => {
 	expect(wer("Is anything running on port three thousand?", "is anything running on port 3 thousand")).toBe(0);
@@ -98,5 +98,19 @@ describe("check-ins", () => {
 	test("“are you still there?” and the like are check-ins, not requests", () => {
 		for (const t of ["Are you still there?", "Are you still thinking?", "You there?", "Hello?", "Still working?", "What's taking so long?", "Um, are you still here?", "Is anyone there?", "Can you hear me?"]) expect(heardAs(t).kind).toBe("check-in");
 		for (const t of ["Are you able to set a due date?", "Is there anything overdue?", "Hello, what's overdue today?", "Still waiting on the roofer task?"]) expect(heardAs(t).kind).not.toBe("check-in");
+	});
+});
+
+describe("echoes", () => {
+	const said = "No, you have no snoozed tasks right now. Your ongoing tasks are split between six in the Inbox, one working on (Costco), and three settled.";
+	test("the voice's own words, as speech-to-text heard them back, are its echo", () => {
+		expect(echoes("No, you have no snoozed", said)).toBe(true);
+		expect(echoes("one working on Costco and three settled", said)).toBe(true);
+	});
+	test("a person repeating a few of its words, or saying something else, isn't", () => {
+		expect(echoes("And the snoozed ones?", said)).toBe(false);
+		expect(echoes("Okay, what's in the Inbox?", said)).toBe(false);
+		expect(echoes("open them on my screen", "Want me to open them on your screen?")).toBe(false);
+		expect(echoes("three settled", said)).toBe(false); // too short to tell
 	});
 });

@@ -183,6 +183,11 @@ describe.each([
 		expect(updates.find((u) => u.sessionUpdate === "tool_call_update")).toMatchObject({ toolCallId: tool.toolCallId, status: "completed" });
 		const answer = updates.filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => u.content.text).join("");
 		expect(answer).toBe("You have 2 tasks due today.");
+		// How full the context is, after each request (ACP's usage_update).
+		const usage = updates.filter((u) => u.sessionUpdate === "usage_update");
+		expect(usage.length).toBeGreaterThan(0);
+		expect(usage.at(-1).used).toBeGreaterThan(0);
+		expect(usage.at(-1).size).toBeGreaterThan(usage.at(-1).used);
 
 		const requests = fake.seen.filter((s) => s.path === path);
 		expect(requests).toHaveLength(2);

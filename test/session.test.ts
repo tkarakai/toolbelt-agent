@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentSession, CLAUDE_ISOLATION, PREAMBLE, isToolbeltTool, sentAt, type SessionOptions } from "../src/session";
+import { AgentSession, CLAUDE_ISOLATION, PREAMBLE, isToolbeltTool, sentAt, usageOf, type SessionOptions } from "../src/session";
 import { FakeAgent, type Turn } from "./fake-agent";
 
 const root = mkdtempSync(join(tmpdir(), "agent-session-"));
@@ -306,4 +306,19 @@ test("a run_action call that runs past a second shows as waiting for the person'
 	expect(tools().map((m) => m.text)).toEqual(["done", "done"]);
 	expect(s.chat.waiting).toBe(false);
 	expect(shown).toContain("Waiting for your approval in ToolBelt…");
+});
+
+test("how full the context is comes from the agent's usage_update, and a new chat forgets it", async () => {
+	const { s } = session(async (a, id) => {
+		a.update(id, { sessionUpdate: "usage_update", used: 12_000, size: 32_000 } as never);
+		a.update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+	});
+	expect(s.usage).toBeNull();
+	await s.ask("What's overdue?");
+	expect(s.usage).toEqual({ used: 12_000, size: 32_000 });
+	s.reset();
+	expect(s.usage).toBeNull();
+	expect(usageOf({ sessionUpdate: "usage_update", used: 5, size: 0 } as never)).toBeNull();
+	expect(usageOf({ sessionUpdate: "usage_update", used: "5", size: 10 } as never)).toBeNull();
+	expect(usageOf({ sessionUpdate: "agent_message_chunk" } as never)).toBeNull();
 });

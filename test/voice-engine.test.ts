@@ -1,13 +1,13 @@
 // The voice engine with stand-ins for the models: loud audio is speech, the turn model says
 // "finished", speech-to-text returns the scripted words, speaking produces 0.1 s per phrase.
 import { describe, expect, test } from "bun:test";
-import { ACKS, CATCHING_UP, HERE, QUEUED, STILL, VoiceEngine, WAITING, type AnswerEvent, type EngineConfig, type EngineOut } from "../src/voice/engine";
+import { ACKS, BYE, CATCHING_UP, HERE, QUEUED, STILL, VoiceEngine, WAITING, type AnswerEvent, type EngineConfig, type EngineOut } from "../src/voice/engine";
 
 const RATE = 16000;
 const loud = (s: number) => new Float32Array(Math.round(s * RATE)).fill(0.5);
 const quiet = (s: number) => new Float32Array(Math.round(s * RATE));
 
-function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; stream?: (text: string, signal: AbortSignal) => AsyncIterable<AnswerEvent>; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void> }) {
+function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; stream?: (text: string, signal: AbortSignal) => AsyncIterable<AnswerEvent>; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void>; transcripts?: string[] }) {
 	const spoken: string[] = [];
 	const out: EngineOut[] = [];
 	const asked: { text: string; continues: boolean }[] = [];
@@ -17,7 +17,7 @@ function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; 
 		vad: { frame: async (f: Float32Array) => (Math.abs(f[0]!) > 0.1 ? 0.9 : 0.01), reset() {} },
 		smart: { predict: async () => ({ complete: true, probability: 0.95, featuresMs: 0, inferenceMs: 0 }) },
 		speech: {
-			transcribe: async () => ({ text: said[0] ?? "", ms: 1 }),
+			transcribe: async () => ({ text: (o.transcripts ? o.transcripts.shift() : said[0]) ?? "", ms: 1 }),
 			speak: async (text, { onAudio, signal }) => {
 				spoken.push(text);
 				if (!signal.aborted) onAudio(new Float32Array(2400).fill(0.1), 24000);
@@ -333,11 +333,65 @@ describe("the voice engine", () => {
 		h.engine.close();
 	});
 
-	test("after the quiet spell it ends itself, once", async () => {
+	test("after the quiet spell it says it stops listening, then ends itself, once", async () => {
 		const h = harness({ said: [], config: { idleCloseMs: 50 } });
 		h.advance(100);
 		await new Promise((r) => setTimeout(r, 1100));
+		expect(h.spoken).toEqual([BYE]);
+		expect(h.out.some((m) => m.type === "end")).toBe(false);
+		h.engine.played(clips(h.out).at(-1)!, "played");
+		h.advance(5000);
+		await new Promise((r) => setTimeout(r, 1100));
 		expect(h.out.filter((m) => m.type === "end")).toEqual([{ type: "end", reason: "quiet" }]);
+		expect(h.spoken).toEqual([BYE]);
+		h.engine.close();
+	});
+
+	test("talking during the goodbye keeps the conversation going", async () => {
+		const h = harness({ said: ["What's overdue?"], config: { idleCloseMs: 50 } });
+		h.advance(100);
+		await new Promise((r) => setTimeout(r, 1100));
+		expect(h.spoken).toEqual([BYE]);
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.engine.played(clips(h.out)[0]!, "played");
+		await settle();
+		expect(h.out.some((m) => m.type === "end")).toBe(false);
+		expect(h.asked.map((a) => a.text)).toEqual(["What's overdue?"]);
+		h.engine.close();
+	});
+
+	test("“are you there?” in your voice right after a refused turn answers that turn; later, it just says it's here", async () => {
+		const vp = Float32Array.from({ length: 64 }, (_, i) => (i === 0 ? 1 : 0));
+		let score = 0.1;
+		const h = harness({ said: ["What's on my calendar today please?"], transcripts: ["What's on my calendar today please?", "Are you still there?"], config: { onlyMe: true }, voiceprint: vp, score: () => score });
+		await h.feed(concat(loud(2), quiet(0.5)));
+		expect(h.asked).toEqual([]);
+		score = 1;
+		await h.feed(concat(loud(1), quiet(0.5)));
+		expect(h.asked.map((a) => a.text)).toEqual(["What's on my calendar today please?"]);
+		expect(h.spoken.some((t) => HERE.includes(t))).toBe(false);
+		h.engine.close();
+
+		score = 0.1;
+		const late = harness({ said: [], transcripts: ["What's on my calendar today please?", "Are you still there?"], config: { onlyMe: true }, voiceprint: vp, score: () => score });
+		await late.feed(concat(loud(2), quiet(0.5)));
+		score = 1;
+		late.advance(25_000);
+		await late.feed(concat(loud(1), quiet(0.5)));
+		expect(late.asked).toEqual([]);
+		expect(late.spoken.filter((t) => HERE.includes(t))).toHaveLength(1);
+		late.engine.close();
+	});
+
+	test("its own voice picked up while it speaks is ignored without a note", async () => {
+		const h = harness({ said: ["What's overdue in Houses?"], transcripts: ["What's overdue in Houses?", "the oldest is the roofer"] });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		expect(h.asked).toHaveLength(1);
+		// Still playing (no playback report yet): the microphone hears the answer.
+		await h.feed(concat(loud(0.6), quiet(0.6)));
+		expect(h.asked).toHaveLength(1);
+		expect(h.out.some((m) => m.type === "ignored")).toBe(false);
+		expect(h.out.some((m) => m.type === "turn" && m.summary.heard === "echo")).toBe(true);
 		h.engine.close();
 	});
 
@@ -355,7 +409,7 @@ describe("the voice engine", () => {
 		await settle();
 		h.advance(100);
 		await new Promise((r) => setTimeout(r, 1100));
-		expect(h.out.filter((m) => m.type === "end")).toHaveLength(1);
+		expect(h.spoken).toEqual([BYE]);
 		h.engine.close();
 	});
 });

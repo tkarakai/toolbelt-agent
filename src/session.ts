@@ -92,6 +92,11 @@ export class AgentSession {
 
 	/** The Model API agent is summarizing the chat and the answer waits for it (`_meta.toolbelt.compacting`). */
 	compacting = false;
+	/**
+	 * How full the agent's context is, from its last answer (ACP's `usage_update`: tokens used of
+	 * the window); null until an answer reports it, and again once the chat is summarized.
+	 */
+	usage: { used: number; size: number } | null = null;
 	/** Who else hears the session's updates (voice speaks the answer as it streams). */
 	private listeners = new Set<(update: SessionUpdate) => void>();
 
@@ -196,7 +201,12 @@ export class AgentSession {
 	async idle(): Promise<void> {
 		if (this.agentId !== PREPARED_AGENT || this.busy || !this.client || !this.sessionId || this.unused) return;
 		const r = await this.client.ext<{ summarized?: boolean; ms?: number; warmed?: boolean; tokens?: number }>("_toolbelt/idle", { sessionId: this.sessionId }).catch((e) => (this.o.log?.(`idle: ${(e as Error).message}`), null));
-		if (r?.summarized) this.o.log?.(`summarized the chat (${r.tokens} tokens) in ${((r.ms ?? 0) / 1000).toFixed(1)} s${r.warmed ? ", cache warmed" : ""}`);
+		if (r?.summarized) {
+			this.o.log?.(`summarized the chat (${r.tokens} tokens) in ${((r.ms ?? 0) / 1000).toFixed(1)} s${r.warmed ? ", cache warmed" : ""}`);
+			// Known again after the next answer.
+			this.usage = null;
+			this.o.changed();
+		}
 	}
 
 	/** Stops the answer being written. */
@@ -226,6 +236,7 @@ export class AgentSession {
 
 	close() {
 		this.epoch++;
+		this.usage = null;
 		if (this.unused && this.sessionId && this.agentId) this.o.discarded?.(this.agentId, this.sessionId);
 		this.unused = false;
 		this.client?.close();
@@ -285,6 +296,11 @@ export class AgentSession {
 				const compacting = (update as { _meta?: { toolbelt?: { compacting?: unknown } } })._meta?.toolbelt?.compacting;
 				if (typeof compacting === "boolean" && compacting !== this.compacting) {
 					this.compacting = compacting;
+					this.o.changed();
+				}
+				const usage = usageOf(update);
+				if (usage) {
+					this.usage = usage;
 					this.o.changed();
 				}
 				for (const listen of this.listeners) listen(update);
@@ -390,6 +406,13 @@ export class AgentSession {
 		this.o.changed();
 		return reject ? { outcome: "selected", optionId: reject.optionId } : { outcome: "cancelled" };
 	}
+}
+
+/** ACP's `usage_update` (`used` tokens of a `size`-token context), when it's well formed. */
+export function usageOf(update: SessionUpdate): { used: number; size: number } | null {
+	if (update.sessionUpdate !== "usage_update") return null;
+	const { used, size } = update as { used?: unknown; size?: unknown };
+	return typeof used === "number" && typeof size === "number" && used >= 0 && size > 0 ? { used, size } : null;
 }
 
 /** When a message was sent, for the agent: "(Sent Thursday, November 27, 2026 at 2:03 PM, Europe/Budapest.)" */

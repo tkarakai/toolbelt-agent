@@ -298,3 +298,24 @@ export function waitAfterPause(p: number, words: Completeness | null, o: { short
 	if (p < 0.2) return { waitMs: o.longWaitMs, why: "clearly sounds unfinished" };
 	return { waitMs: o.maxSilenceMs, why: "unsure" };
 }
+
+const ECHO_SHARE = 0.85;
+
+/**
+ * Heard words that are the voice's own, picked up by the microphone: at least four, and nearly all
+ * of them (`ECHO_SHARE`) in the order the voice said them. A person repeating a few of its words
+ * ("open them on my screen") isn't one.
+ */
+export function echoes(heard: string, said: string): boolean {
+	const h = normalizeWords(heard);
+	if (h.length < 4) return false;
+	const s = normalizeWords(said);
+	// Longest common subsequence, by rows.
+	let prev = new Array<number>(s.length + 1).fill(0);
+	for (const w of h) {
+		const row = new Array<number>(s.length + 1).fill(0);
+		for (let j = 1; j <= s.length; j++) row[j] = w === s[j - 1] ? prev[j - 1]! + 1 : Math.max(prev[j]!, row[j - 1]!);
+		prev = row;
+	}
+	return prev[s.length]! / h.length >= ECHO_SHARE;
+}

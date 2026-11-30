@@ -23,6 +23,11 @@ export const ENROLL_SENTENCES = [
 ];
 /** The enrollment page's composer; the chat's is "ask". */
 export const ENROLL_COMPOSER = "enroll";
+/** A problem as the voice says it: "Settings → Agents → “Let agents use ToolBelt”" reads as words. */
+export function spokenProblem(text: string): string {
+	return text.replace(/\s*→\s*/g, ", ").replace(/[“”"]/g, "").replace(/\s+/g, " ").trim();
+}
+
 /** The voice note's action: answer a turn the voice check refused. */
 export const HEARD = "voice-heard";
 
@@ -271,7 +276,7 @@ export class Talk {
 				break;
 			case "turn": {
 				const t = m.summary;
-				this.o.log?.(`voice turn ${t.id}: ${t.heard}${t.continues ? ` (continues ${t.continues})` : ""}, ${t.speechSeconds.toFixed(1)} s of speech, ${t.sttReused ? "words from the pause" : `speech-to-text ${Math.round(t.sttMs)} ms`}, first phrase ${fmt(t.firstPhraseMs)}, first sound ${fmt(t.firstAudioMs)}${t.interrupted ? `, cut short (${t.endedBy})` : ""}`);
+				this.o.log?.(`voice turn ${t.id}: ${t.heard}${t.continues ? ` (continues ${t.continues})` : ""}, ${t.speechSeconds.toFixed(1)} s of speech, ${t.sttReused ? "words from the pause" : `speech-to-text ${Math.round(t.sttMs)} ms`}${t.speaker ? `, voice ${t.speaker.score.toFixed(2)} (needs ${t.speaker.threshold.toFixed(2)})` : ""}, first phrase ${fmt(t.firstPhraseMs)}, first sound ${fmt(t.firstAudioMs)}${t.interrupted ? `, cut short (${t.endedBy})` : ""}`);
 				break;
 			}
 			case "error":
@@ -317,6 +322,7 @@ export class Talk {
 		let wake: (() => void) | null = null;
 		let done = false;
 		let waiting = false;
+		let said = false;
 		const push = (e: AnswerEvent) => (queue.push(e), wake?.());
 		const unlisten = session.listen((u: SessionUpdate) => {
 			if (u.sessionUpdate === "agent_message_chunk") {
@@ -345,6 +351,7 @@ export class Talk {
 				}
 				const next = queue.shift();
 				if (next) {
+					if (next.kind === "text") said = true;
 					yield next;
 					continue;
 				}
@@ -358,6 +365,9 @@ export class Talk {
 			o.signal.removeEventListener("abort", stop);
 		}
 		await asked;
+		// It couldn't answer (the agent didn't start, ToolBelt is out of reach): say why, since the
+		// person may not be looking at the screen.
+		if (!said && !o.signal.aborted && session.problem) yield { kind: "text", text: spokenProblem(session.problem.text) };
 	}
 
 	// ── enrollment ──

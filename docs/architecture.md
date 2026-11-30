@@ -272,8 +272,11 @@ ignored (agents that log to stdout).
 
 `src/chat.ts` turns session updates into messages: answer chunks into one assistant message per
 turn, tool calls into tool rows that update in place (named without the `mcp__toolbelt__` prefix,
-with their input and output as details, capped at 4,000 characters). Thoughts, plans and usage
-aren't shown.
+with their input and output as details, capped at 4,000 characters). Thoughts and plans aren't
+shown. ACP's `usage_update` (`used` tokens of a `size`-token context) is kept by the session
+(`AgentSession.usage`, cleared by a new chat and by an idle summary) and shown in the window's
+title while idle ("Model API · context 38%"); the Model API agent reports it after each request
+(its usage against the context it works within).
 
 ## Saved chats
 
@@ -352,8 +355,14 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     same twice running; one action is usually answered within about 4 s, so it gets none), "I need
     your OK on the screen" once per approval wait (`WAITING`, at most every 20 s), "Still on it."
     after 15 s of quiet while it works and every 30 s after (`stillFirstMs`, `stillAgainMs`), and
-    "I'm here." for a check-in while idle (`HERE`). Muting (`voice.mute`) drops a turn being heard
-    and stops the quiet spell counting until unmuted.
+    "I'm here." for a check-in while idle (`HERE`). A check-in in the person's voice within 20 s of
+    a turn the voice check refused answers that turn instead (`REFUSED_RECENT_MS`, as **That was
+    me** would). Speech that ends while the voice plays, or within 2.5 s of it (`ECHO_MS`), and is
+    mostly its own recent words in order (`echoes`: at least four words, 85% of them) is its echo
+    (a phone's speaker reaching the microphone): ignored without a note, and never answered by a
+    check-in. After the quiet spell it says "I'll stop listening for now." (`BYE`) and ends once
+    that has played; talking meanwhile keeps it going. Muting (`voice.mute`) drops a turn being
+    heard and stops the quiet spell counting until unmuted.
   - `runtime.ts`: loads onnxruntime from the payload (or the dependency when developing) and finds
     the models. Nothing is downloaded at runtime.
 - **The controller** (`src/talk.ts`) starts an engine per voice session (the models load on the
@@ -364,7 +373,9 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   as an approval tool, since it asks when there's no grant). A barge-in stops the agent (`session/cancel`) and marks the answer with what was
   heard (`Chat.cut`); a joined turn takes back the question it continues (`Chat.retract`). Spoken
   questions show as "You · spoken". Notes: "Not your voice" with **That was me** (`voice-heard`,
-  which answers the refused turn) and "Not answered: “…”", for 5 s.
+  which answers the refused turn) and "Not answered: “…”", for 5 s. A spoken question the agent
+  couldn't answer (it didn't start, ToolBelt is out of reach) gets the problem said aloud
+  (`spokenProblem`). Each turn is logged with the voice check's score against its threshold.
 - **Enrollment** uses the `enroll` composer (`voice.only`) on the "Only answer me" page: three
   sentences of at least 1.5 s each (`ENROLL_SENTENCES`), then the centroid is saved as
   `voice/voiceprint.json` (mode 600) and `onlyMe` is turned on.

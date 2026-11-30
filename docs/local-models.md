@@ -65,7 +65,8 @@ half the context. Then it sends the server one tiny request with the shortened
 chat, so the next question doesn't wait for the server to read it. Screen reads the agent repeated
 within one question are left out of its requests, so chats grow more slowly. If a chat outgrows
 three quarters of the context within one answer, the answer waits for a summary, and the chat's
-title (or the voice) says it's catching up.
+title (or the voice) says it's catching up. While idle, the title shows how full the context is
+("Model API · context 38%").
 
 A summary takes about 5–7 s with a 27B model on oMLX. **Model for summaries** (Advanced) can name
 a smaller model on the same server to make it quicker; it has to be loaded, so pin it too.

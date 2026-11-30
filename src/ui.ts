@@ -138,6 +138,8 @@ export type ViewState = {
 	waiting?: boolean;
 	/** The agent is summarizing the chat before it answers. */
 	compacting?: boolean;
+	/** How full the agent's context is, from its last answer. */
+	usage?: { used: number; size: number } | null;
 	voice?: VoiceView;
 };
 
@@ -185,11 +187,11 @@ export function floating(s: ViewState): Node {
 		return {
 			type: "floating",
 			mode: "bar",
-			subtitle: name,
+			subtitle: busy ? name : withUsage(name, s.usage),
 			busy,
 			suggestions: s.messages.length ? [] : askSuggestions(s),
 			actions: [...(busy ? [ACTIONS.stop] : []), ...(s.messages.length ? [ACTIONS.expand] : []), ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.settings],
-			children: [...(line ? [{ type: "text", text: line, tone: "muted" } as Node] : []), ...keepWarning(s), composer],
+			children: [...(line ? [{ type: "text", text: line, tone: "muted" } as Node] : []), ...(s.problem ? [{ type: "text", text: s.problem.text, tone: "danger" } as Node] : []), ...keepWarning(s), composer],
 		};
 	}
 	const more = s.earlier ? { more: { id: "earlier", label: `Show ${s.earlier > EARLIER_STEP ? `${EARLIER_STEP} of ${s.earlier}` : s.earlier} earlier message${s.earlier === 1 ? "" : "s"}` } } : {};
@@ -199,11 +201,20 @@ export function floating(s: ViewState): Node {
 	return {
 		type: "floating",
 		mode: "panel",
-		subtitle: busy ? `${name} · ${s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : s.compacting ? "catching up on the conversation…" : "working…"}` : name,
+		subtitle: busy ? `${name} · ${s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : s.compacting ? "catching up on the conversation…" : "working…"}` : withUsage(name, s.usage),
 		busy,
 		actions: busy ? [ACTIONS.stop, ACTIONS.settings] : [ACTIONS.newChat, ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.collapse, ACTIONS.settings],
 		children,
 	};
+}
+
+/**
+ * The title bar's clue to how full the agent's context is ("Model API · context 38%"): past
+ * about half, the Model API agent summarizes the chat when nobody is waiting.
+ */
+export function withUsage(name: string, usage: ViewState["usage"]): string {
+	if (!usage) return name;
+	return `${name} · context ${Math.min(100, Math.round((usage.used / usage.size) * 100))}%`;
 }
 
 /** When the model couldn't be kept loaded: said above the composer, since the next answer will wait or fail. */
