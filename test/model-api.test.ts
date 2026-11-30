@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { autoApi, destination, ENV, extraFields, isLocal, listModels, pingModel, preset, readConfig, sameModel, substitution } from "../src/model-api/config";
+import { autoApi, destination, ENV, extraFields, fitContext, isLocal, listModels, pingModel, preset, readConfig, sameModel, substitution } from "../src/model-api/config";
 import { piModel, serverFetch } from "../src/model-api/models";
 import { ModelApiServer } from "../src/model-api/server";
 import { sweepUnusedSessions } from "../src/session";
@@ -79,10 +79,24 @@ describe("settings", () => {
 	test("lists the server's models", async () => {
 		const fake = fakeModelServer();
 		cleanup.push(fake.stop);
-		expect(await listModels({ url: fake.url, api: "chat", key: "k" })).toEqual([{ id: "small", context: 65536 }, { id: "big" }]);
+		expect(await listModels({ url: fake.url, api: "chat", key: "k" })).toEqual([{ id: "small", context: 65536 }, { id: "big" }, { id: "mlx-community/tiny-4bit", context: 8192 }]);
 		expect(fake.seen[0]!.headers.authorization).toBe("Bearer k");
 		await listModels({ url: fake.url, api: "messages", key: "k" });
 		expect(fake.seen[1]!.headers["x-api-key"]).toBe("k");
+	});
+
+	test("works with the server's context window when it's smaller than the preset's, unless one is set", async () => {
+		const fake = fakeModelServer();
+		cleanup.push(fake.stop);
+		const fit = (model: string, env: Record<string, string> = {}) => fitContext(readConfig({ [ENV.preset]: "omlx", [ENV.url]: fake.url, [ENV.model]: model, ...env }));
+		expect(await fit("tiny-4bit")).toBe(8192); // max_model_len, under the server's longer name
+		expect(await fit("small")).toBe(32_768); // 64k on the server: the preset's 32k
+		expect(await fit("big")).toBe(32_768); // no window reported
+		expect(await fit("tiny-4bit", { [ENV.context]: "16384" })).toBe(16_384); // the person's choice
+		const seen = fake.seen.length;
+		expect(await fit("tiny-4bit", { [ENV.context]: "16384" })).toBe(16_384);
+		expect(fake.seen.length).toBe(seen); // without asking the server
+		expect(await fitContext(readConfig({ [ENV.preset]: "omlx", [ENV.url]: "http://127.0.0.1:9/v1", [ENV.model]: "tiny-4bit" }))).toBe(32_768); // unreachable
 	});
 });
 

@@ -7,7 +7,7 @@ import { CompactionTask, createRegistry, defineExtension, defineTool, Generation
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { isLocal, substitution, type Config } from "./config";
+import { fitContext, isLocal, substitution, type Config } from "./config";
 import { IDLE_SUMMARY_SHARE, pruneStaleReads, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
 import { McpClient, type McpTool, type McpTransport } from "./mcp";
 import { piProvider, PROVIDER } from "./models";
@@ -59,7 +59,10 @@ export class ModelApiAgent {
 	/** Throwaway forks warming the server's prompt cache: their one request asks for a single token. */
 	private warming = new Set<string>();
 
-	constructor(private readonly config: Config, private readonly o: { version: string; log?: (line: string) => void }) {}
+	/** The context size, once the server's window for the model is known (`fitContext`). */
+	private fitted: Promise<void> | null = null;
+
+	constructor(private config: Config, private readonly o: { version: string; log?: (line: string) => void }) {}
 
 	async newSession(mcp: McpStarter): Promise<string> {
 		const id = crypto.randomUUID();
@@ -236,6 +239,11 @@ export class ModelApiAgent {
 	}
 
 	private async open(id: string, start: McpStarter, fresh: boolean) {
+		this.fitted ??= fitContext(this.config).then((context) => {
+			if (context !== this.config.context) this.o.log?.(`context: ${context} tokens (the server's window for ${this.config.model})`);
+			this.config = { ...this.config, context };
+		});
+		await this.fitted;
 		const c = this.config;
 		const mcp = new McpClient(start());
 		try {

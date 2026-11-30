@@ -510,7 +510,7 @@ function modelApiView(s: ViewState, m: ModelApiSettings): Node[] {
 					fields: [
 						{ type: "select", id: "api", label: "API", value: m.api || "auto", options: [{ value: "auto", label: `Automatic: ${API_NAMES[autoApi(p, url)]}` }, ...Object.entries(API_NAMES).map(([value, label]) => ({ value, label }))] },
 						{ type: "text", id: "maxOutput", label: "Max answer length", value: m.maxOutput, placeholder: "4096", description: "Tokens per answer. Limits cost on a paid server." },
-						{ type: "text", id: "context", label: "Context size", value: m.context, placeholder: String(p.context), description: "The model's context window in tokens, so long chats are shortened in time." },
+						{ type: "text", id: "context", label: "Context size", value: m.context, placeholder: String(p.context), description: `The context to work within, in tokens, so long chats are summarized in time. Empty: ${p.context}, or the model's window if the server reports a smaller one.` },
 						{ type: "text", id: "maxSteps", label: "Tool steps per answer", value: m.maxSteps, placeholder: "12", description: "Stops a confused model from looping." },
 						{
 							type: "combobox",

@@ -69,6 +69,14 @@ title (or the voice) says it's catching up.
 A summary takes about 5–7 s with a 27B model on oMLX. **Model for summaries** (Advanced) can name
 a smaller model on the same server to make it quicker; it has to be loaded, so pin it too.
 
+The context Model API works with is **Context size** (Advanced), or else the preset's (32k for
+servers on this Mac), lowered to the model's window when the server reports a smaller one
+(`context_length`, `max_context_window` or `max_model_len` in `GET /v1/models`). It doesn't go
+above the preset's even when the server allows more (oMLX allows 262k for Qwen3.8 27B): when the
+server's cache is lost (a restart, a reload, another chat), the whole chat is read again, at about
+470 tokens/s on that model, so a chat summarized at 16k takes about 35 s to read again and one at
+131k about 5 minutes. Set Context size to go higher.
+
 ### Keeping the model loaded
 
 A local server unloads a model when it runs short of memory, after it's been idle a while (Ollama's
