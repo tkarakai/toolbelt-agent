@@ -258,7 +258,8 @@ export class ModelApiAgent {
 		// time isn't here: every message says when it was sent (the plugin's `sentAt`).
 		const sections = [
 			section("toolbelt", () => mcp.instructions || "ToolBelt's tools read what the person's ToolBelt plugins show, and act where the person lets agents act, asking them first."),
-			...(c.instructions ? [section("instructions", () => c.instructions)] : []),
+			// Not "instructions": pi-durable keeps that key for an agent's own and refuses the extension.
+			...(c.instructions ? [section("person", () => c.instructions)] : []),
 		];
 		const registry = createRegistry();
 		const hooks = [

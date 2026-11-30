@@ -227,6 +227,18 @@ describe("conversations", () => {
 		expect(JSON.stringify(a.messages[0])).not.toMatch(/\b20\d\d\b/); // no date in it
 	});
 
+	test("the person's extra instructions follow ToolBelt's", async () => {
+		const fake = fakeModelServer({ noTools: true });
+		cleanup.push(fake.stop);
+		const c = client(env(fake.url, { [ENV.instructions]: "Answer in one sentence." }));
+		await c.request("initialize", { protocolVersion: 1 });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+		const system = JSON.stringify(fake.seen.find((s) => s.path === "/v1/chat/completions")!.body.messages[0]);
+		expect(system).toContain("Answer in one sentence.");
+		expect(system.indexOf("Read a screen before answering")).toBeLessThan(system.indexOf("Answer in one sentence."));
+	});
+
 	test.each([
 		["chat", "/v1/chat/completions"],
 		["messages", "/v1/messages"],
