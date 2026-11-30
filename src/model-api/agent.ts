@@ -8,7 +8,7 @@ import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/n
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fitContext, isLocal, substitution, type Config } from "./config";
-import { IDLE_SUMMARY_SHARE, pruneStaleReads, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
+import { IDLE_SUMMARY_SHARE, pruneStaleReads, reserveTokens, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
 import { McpClient, type McpTool, type McpTransport } from "./mcp";
 import { piProvider, PROVIDER } from "./models";
 
@@ -447,12 +447,11 @@ function thoughtOf(content: Content[]) {
  * cache once it was placed (pauses of 30 s and more with a 27B model on oMLX).
  */
 export function compactionSettings(context: number) {
-	const quarter = Math.floor(context / 4);
 	// No summaries in the background: an idle chat is summarized when the plugin says it's idle
 	// (`idle`); this threshold is the safety net, when a chat grows within one long answer. An eighth
 	// kept verbatim (the last exchange or two) leaves room for several answers before the next
 	// summary: a quarter left a summarized 32k chat at 10-14k tokens, two answers from 16k.
-	return { enabled: true, reserveTokens: Math.min(16_384, quarter), keepRecentTokens: Math.floor(context / 8), backgroundTokens: 0 };
+	return { enabled: true, reserveTokens: reserveTokens(context), keepRecentTokens: Math.floor(context / 8), backgroundTokens: 0 };
 }
 
 /**

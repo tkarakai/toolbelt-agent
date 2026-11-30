@@ -1,12 +1,13 @@
 // The floating window, as a pure function of the plugin's state: an ask bar until there's a
 // conversation (or when the person folds it back), a chat panel, and the settings that take over
 // the window from its gear button (and open by themselves on first run).
-import type { Action, ActionDeclaration, ComposerVoice, FormDeclaration, Message, Node, Suggestion } from "@toolbelt/sdk";
+import type { Action, ActionDeclaration, ComposerVoice, FormDeclaration, Message, Meter, Node, Suggestion } from "@toolbelt/sdk";
 import type { AgentKind } from "./agents";
 import { connection, connections, type Connection, type Draft } from "./connections";
 import { API_NAMES, autoApi, destination, isLocal, preset, PRESETS, sameModel, type Preset } from "./model-api/config";
+import { IDLE_SUMMARY_SHARE, reserveTokens } from "./model-api/context";
 import { NOTIFY_AFTER, type KeepState } from "./keeper";
-import type { Problem, Status } from "./session";
+import type { Problem, Status, Usage } from "./session";
 import { findCustom, IDLE_CLOSE, isCustom, LONG_WAITS, MODEL_API_KEY, secretPrefix, type ConnectionId, type ModelApiSettings, type Settings, type Var } from "./settings";
 import { ENROLL_COMPOSER, ENROLL_SENTENCES, HEARD } from "./talk";
 import type { ThreadMeta } from "./threads";
@@ -139,7 +140,11 @@ export type ViewState = {
 	/** The agent is summarizing the chat before it answers. */
 	compacting?: boolean;
 	/** How full the agent's context is, from its last answer. */
-	usage?: { used: number; size: number } | null;
+	usage?: Usage | null;
+	/** An idle summary is being written. */
+	summarizing?: boolean;
+	/** ToolBelt draws a floating window's `meter` (`ui.floating-meter`): the context shows as a ring, not text. */
+	meter?: boolean;
 	voice?: VoiceView;
 };
 
@@ -187,7 +192,8 @@ export function floating(s: ViewState): Node {
 		return {
 			type: "floating",
 			mode: "bar",
-			subtitle: busy ? name : withUsage(name, s.usage),
+			subtitle: busy || s.meter ? name : withUsage(name, s.usage),
+			...meterOf(s),
 			busy,
 			suggestions: s.messages.length ? [] : askSuggestions(s),
 			actions: [...(busy ? [ACTIONS.stop] : []), ...(s.messages.length ? [ACTIONS.expand] : []), ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.settings],
@@ -201,7 +207,8 @@ export function floating(s: ViewState): Node {
 	return {
 		type: "floating",
 		mode: "panel",
-		subtitle: busy ? `${name} · ${s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : s.compacting ? "catching up on the conversation…" : "working…"}` : withUsage(name, s.usage),
+		subtitle: busy ? `${name} · ${s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : s.compacting ? "catching up on the conversation…" : "working…"}` : s.meter ? name : withUsage(name, s.usage),
+		...meterOf(s),
 		busy,
 		actions: busy ? [ACTIONS.stop, ACTIONS.settings] : [ACTIONS.newChat, ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.collapse, ACTIONS.settings],
 		children,
@@ -213,9 +220,45 @@ export function floating(s: ViewState): Node {
  * about half, the Model API agent summarizes the chat when nobody is waiting.
  */
 export function withUsage(name: string, usage: ViewState["usage"]): string {
-	if (!usage) return name;
+	if (!usage || usage.summarized) return name;
 	return `${name} · context ${Math.min(100, Math.round((usage.used / usage.size) * 100))}%`;
 }
+
+/**
+ * The context as a ring in the title bar (with a ToolBelt that draws `meter`): filled to how full
+ * it is, amber nearing the point where it's summarized, red nearing the point where an answer has
+ * to wait for a summary, and moving while a summary is written. Shown once an answer reported it.
+ */
+function meterOf(s: ViewState): { meter?: Meter } {
+	const busy = !!(s.compacting || s.summarizing);
+	if (!s.meter || (!s.usage && !busy)) return {};
+	const u = s.usage;
+	const share = u && !u.summarized ? Math.min(1, u.used / u.size) : 0;
+	const pct = Math.round(share * 100);
+	const modelApi = s.settings.active === "model-api";
+	const tone = share >= contextLimits(modelApi, u?.size).danger ? "danger" : share >= contextLimits(modelApi, u?.size).warning ? "warning" : "default";
+	const tokens = u && !u.summarized ? `${kTokens(u.used)} of ${kTokens(u.size)} tokens` : undefined;
+	let label: string;
+	let detail: string | undefined;
+	if (s.compacting) [label, detail] = ["Summarizing the chat", "The answer continues once it's done"];
+	else if (s.summarizing) [label, detail] = ["Summarizing the chat", "While you're not waiting, so your next question doesn't"];
+	else if (u?.summarized) [label, detail] = ["Context: just summarized", "How full it is shows again after the next answer"];
+	else [label, detail] = [`Context ${pct}% full`, modelApi ? `${tokens} · summarized past ${Math.round(IDLE_SUMMARY_SHARE * 100)}%, when you're not waiting` : tokens];
+	return { meter: { value: share, label, ...(detail ? { detail } : {}), tone, ...(busy ? { busy: true } : {}) } };
+}
+
+/**
+ * Where the ring turns amber and red. Model API summarizes an idle chat past `IDLE_SUMMARY_SHARE`
+ * and makes an answer wait for a summary past its blocking threshold (the context less
+ * `reserveTokens`); other agents summarize near full.
+ */
+export function contextLimits(modelApi: boolean, size = 32_000): { warning: number; danger: number } {
+	if (!modelApi) return { warning: 0.6, danger: 0.8 };
+	const blocking = 1 - reserveTokens(size) / size;
+	return { warning: IDLE_SUMMARY_SHARE - 0.1, danger: blocking - 0.1 };
+}
+
+const kTokens = (n: number) => (n >= 1000 ? `${Math.round(n / 100) / 10}k`.replace(".0k", "k") : String(n));
 
 /** When the model couldn't be kept loaded: said above the composer, since the next answer will wait or fail. */
 function keepWarning(s: ViewState): Node[] {

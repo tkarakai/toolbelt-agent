@@ -482,6 +482,8 @@ export const definition: PluginDefinition = {
 				waiting: session.chat.waiting,
 				compacting: session.compacting,
 				usage: session.usage,
+				summarizing: session.summarizing,
+				meter: c.capabilities.has("ui.floating-meter"),
 				...(c.capabilities.has("ui.voice") ? { voice: { composer: talk.composer(c), models: speechModels, hasVoiceprint: talk.hasVoiceprint, enroll: { composer: talk.enrollComposer(), step: talk.enrollStep() } } } : {}),
 			});
 		},

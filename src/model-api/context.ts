@@ -5,6 +5,11 @@ import type { Message } from "@earendil-works/pi-ai";
 
 /** Above this share of the context, an idle chat is summarized (`ModelApiAgent.idle`). */
 export const IDLE_SUMMARY_SHARE = 0.5;
+/**
+ * What a request leaves free in the context: past `context - reserveTokens`, an answer waits for a
+ * summary (pi-durable's blocking threshold, `compactionSettings`).
+ */
+export const reserveTokens = (context: number) => Math.min(16_384, Math.floor(context / 4));
 /** A summary's length cap, in tokens: short enough to write in seconds on a local model. */
 export const SUMMARY_TOKENS = 600;
 

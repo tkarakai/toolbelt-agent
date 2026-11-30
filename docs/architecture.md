@@ -274,9 +274,13 @@ ignored (agents that log to stdout).
 turn, tool calls into tool rows that update in place (named without the `mcp__toolbelt__` prefix,
 with their input and output as details, capped at 4,000 characters). Thoughts and plans aren't
 shown. ACP's `usage_update` (`used` tokens of a `size`-token context) is kept by the session
-(`AgentSession.usage`, cleared by a new chat and by an idle summary) and shown in the window's
-title while idle ("Model API · context 38%"); the Model API agent reports it after each request
-(its usage against the context it works within).
+(`AgentSession.usage`, cleared by a new chat, marked `summarized` by an idle summary) and shown
+as the floating window's `meter` (with `ui.floating-meter`; `meterOf`): a ring filled to the
+share used, amber from `IDLE_SUMMARY_SHARE` less 10 points and red from the blocking threshold
+(the context less `reserveTokens`) less 10 for Model API (60% and 80% for other agents), and
+busy while a summary is written (`compacting`, or `AgentSession.summarizing` during an idle call
+made past half). Older hosts get "Model API · context 38%" in the title instead. The Model API
+agent reports usage after each request (its usage against the context it works within).
 
 ## Saved chats
 

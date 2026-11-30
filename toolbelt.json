@@ -30,7 +30,8 @@
     ],
     "optional": [
       "ui.voice",
-      "ui.conversation-more"
+      "ui.conversation-more",
+      "ui.floating-meter"
     ]
   },
   "data": {

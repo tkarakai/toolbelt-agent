@@ -322,3 +322,21 @@ test("how full the context is comes from the agent's usage_update, and a new cha
 	expect(usageOf({ sessionUpdate: "usage_update", used: "5", size: 10 } as never)).toBeNull();
 	expect(usageOf({ sessionUpdate: "agent_message_chunk" } as never)).toBeNull();
 });
+
+test("an idle summary marks the chat as summarizing while it runs, when the context was past half", async () => {
+	const { s } = session(undefined, { resolve: async () => ({ ok: true, id: "model-api", name: "Model API", command: ["/bin/model-api"], env: {} }) });
+	const seen: boolean[] = [];
+	const ext = (s as unknown as { client: { ext: unknown } | null });
+	await s.ask("hi");
+	s.usage = { used: 20_000, size: 32_000 };
+	expect(ext.client).not.toBeNull();
+	ext.client!.ext = async () => {
+		seen.push(s.summarizing);
+		return { summarized: true, ms: 10, tokens: 20_000 };
+	};
+	(s as unknown as { unused: boolean }).unused = false;
+	await s.idle();
+	expect(seen).toEqual([true]);
+	expect(s.summarizing).toBe(false);
+	expect(s.usage).toEqual({ used: 0, size: 32_000, summarized: true });
+});

@@ -7,6 +7,7 @@ import { AcpClient, AgentError, spawnTransport, type McpServer, type Modes, type
 import type { Resolved } from "./agents";
 import type { Message } from "@toolbelt/sdk";
 import { APPROVAL_TOOLS, Chat, toolName } from "./chat";
+import { IDLE_SUMMARY_SHARE } from "./model-api/context";
 
 export type Status = "idle" | "starting" | "working";
 export type Problem = { text: string; install?: string; settings?: boolean };
@@ -96,7 +97,9 @@ export class AgentSession {
 	 * How full the agent's context is, from its last answer (ACP's `usage_update`: tokens used of
 	 * the window); null until an answer reports it, and again once the chat is summarized.
 	 */
-	usage: { used: number; size: number } | null = null;
+	usage: Usage | null = null;
+	/** An idle summary is (most likely) being written: the context was past half when it was asked. */
+	summarizing = false;
 	/** Who else hears the session's updates (voice speaks the answer as it streams). */
 	private listeners = new Set<(update: SessionUpdate) => void>();
 
@@ -200,11 +203,19 @@ export class AgentSession {
 	 */
 	async idle(): Promise<void> {
 		if (this.agentId !== PREPARED_AGENT || this.busy || !this.client || !this.sessionId || this.unused) return;
+		const usage = this.usage;
+		if (usage && !usage.summarized && usage.used / usage.size >= IDLE_SUMMARY_SHARE) {
+			this.summarizing = true;
+			this.o.changed();
+		}
 		const r = await this.client.ext<{ summarized?: boolean; ms?: number; warmed?: boolean; tokens?: number }>("_toolbelt/idle", { sessionId: this.sessionId }).catch((e) => (this.o.log?.(`idle: ${(e as Error).message}`), null));
 		if (r?.summarized) {
 			this.o.log?.(`summarized the chat (${r.tokens} tokens) in ${((r.ms ?? 0) / 1000).toFixed(1)} s${r.warmed ? ", cache warmed" : ""}`);
-			// Known again after the next answer.
-			this.usage = null;
+			// How full it is now is known again after the next answer.
+			if (this.usage) this.usage = { used: 0, size: this.usage.size, summarized: true };
+		}
+		if (this.summarizing || r?.summarized) {
+			this.summarizing = false;
 			this.o.changed();
 		}
 	}
@@ -237,6 +248,7 @@ export class AgentSession {
 	close() {
 		this.epoch++;
 		this.usage = null;
+		this.summarizing = false;
 		if (this.unused && this.sessionId && this.agentId) this.o.discarded?.(this.agentId, this.sessionId);
 		this.unused = false;
 		this.client?.close();
@@ -408,8 +420,11 @@ export class AgentSession {
 	}
 }
 
+/** How full the context is: `used` tokens of `size`; `summarized`: just summarized, `used` unknown until the next answer. */
+export type Usage = { used: number; size: number; summarized?: boolean };
+
 /** ACP's `usage_update` (`used` tokens of a `size`-token context), when it's well formed. */
-export function usageOf(update: SessionUpdate): { used: number; size: number } | null {
+export function usageOf(update: SessionUpdate): Usage | null {
 	if (update.sessionUpdate !== "usage_update") return null;
 	const { used, size } = update as { used?: unknown; size?: unknown };
 	return typeof used === "number" && typeof size === "number" && used >= 0 && size > 0 ? { used, size } : null;

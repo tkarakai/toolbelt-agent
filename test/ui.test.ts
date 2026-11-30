@@ -365,3 +365,26 @@ test("a problem shows in the bar too (voice only keeps the window a bar)", () =>
 	expect(t.mode).toBe("bar");
 	expect(t.children).toContainEqual({ type: "text", text: "Agents can't reach ToolBelt yet.", tone: "danger" });
 });
+
+test("with a ToolBelt that draws a meter, the context is a ring: filled, amber then red near the limits, moving while summarizing", () => {
+	const messages = [{ role: "user" as const, text: "hi" }, { role: "assistant" as const, text: "Hello." }];
+	const api = { ...DEFAULTS, active: "model-api" as const };
+	const ring = (s: Partial<ViewState>) => view({ settings: api, messages, meter: true, ...s });
+	expect(ring({}).meter).toBeUndefined();
+	const low = ring({ usage: { used: 9_600, size: 32_000 } });
+	expect(low.subtitle).toBe("Model API");
+	expect(low.meter).toEqual({ value: 0.3, label: "Context 30% full", detail: "9.6k of 32k tokens · summarized past 50%, when you're not waiting", tone: "default" });
+	expect(ring({ usage: { used: 14_000, size: 32_000 } }).meter?.tone).toBe("warning");
+	expect(ring({ usage: { used: 21_000, size: 32_000 } }).meter?.tone).toBe("danger");
+	// A bigger window waits later (16k reserved), so red starts later.
+	expect(ring({ usage: { used: 80_000, size: 128_000 } }).meter?.tone).toBe("warning");
+	expect(ring({ usage: { used: 100_000, size: 128_000 } }).meter?.tone).toBe("danger");
+	// Summarizing: idle, or an answer waiting for it (the ring moves either way).
+	expect(ring({ usage: { used: 17_000, size: 32_000 }, summarizing: true }).meter).toMatchObject({ busy: true, label: "Summarizing the chat" });
+	expect(ring({ status: "working", compacting: true, usage: null }).meter).toMatchObject({ value: 0, busy: true, detail: "The answer continues once it's done" });
+	expect(ring({ usage: { used: 0, size: 32_000, summarized: true } }).meter).toMatchObject({ value: 0, label: "Context: just summarized" });
+	// The bar shows it too; another agent gets plain token counts and later colors.
+	expect(ring({ collapsed: true, usage: { used: 9_600, size: 32_000 } }).meter?.value).toBe(0.3);
+	const other = view({ messages, meter: true, usage: { used: 140_000, size: 200_000 } });
+	expect(other.meter).toEqual({ value: 0.7, label: "Context 70% full", detail: "140k of 200k tokens", tone: "warning" });
+});
