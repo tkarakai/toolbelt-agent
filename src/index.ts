@@ -154,11 +154,18 @@ function persist() {
  * finished speaking): the Model API agent summarizes a long chat then, not while a question waits.
  */
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * Tells the agent it's idle (it may summarize a long chat now) after `ms` without a question, the
+ * voice speaking or the person talking. An answer that asks something usually gets a reply, so
+ * after one the summary waits longer instead of slowing that reply down.
+ */
 function scheduleIdle(ms = 1500) {
 	if (idleTimer) clearTimeout(idleTimer);
+	const last = [...session.chat.messages].reverse().find((m) => m.role === "assistant");
+	if (last && /\?[\s*_)"”’…]*$/.test(last.text.replace(/\*\(interrupted[^)]*\)\*$/, "").trim())) ms = Math.max(ms, 8000);
 	idleTimer = setTimeout(() => {
 		idleTimer = null;
-		if (!session.busy && !talk.speaking) void session.idle();
+		if (!session.busy && !talk.speaking && !talk.hearing) void session.idle();
 	}, ms);
 }
 
@@ -202,7 +209,7 @@ const talk = new Talk({
 		return ask(text, true);
 	},
 	changed,
-	idle: () => scheduleIdle(500),
+	idle: () => scheduleIdle(2000),
 	saveVoice: (voice) => save({ ...settings, voice }),
 	log: (line) => console.error(`[agent] ${line}`),
 });

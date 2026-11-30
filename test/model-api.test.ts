@@ -417,7 +417,7 @@ test("ToolBelt's progress while a call waits for the person's approval is relaye
 
 test("no summaries in the background: idle ones instead, with the threshold as a safety net", async () => {
 	const { compactionSettings, oneToken } = await import("../src/model-api/agent");
-	expect(compactionSettings(32_768)).toEqual({ enabled: true, reserveTokens: 8192, keepRecentTokens: 8192, backgroundTokens: 0 });
+	expect(compactionSettings(32_768)).toEqual({ enabled: true, reserveTokens: 8192, keepRecentTokens: 4096, backgroundTokens: 0 });
 	expect(compactionSettings(200_000).reserveTokens).toBe(16_384);
 	// A warm-up asks for one token, in each API's own field.
 	expect(oneToken("openai-completions", { model: "m", max_tokens: 4096 })).toEqual({ model: "m", max_tokens: 1 });

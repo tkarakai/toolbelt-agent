@@ -79,6 +79,12 @@ export class Talk {
 		return !!this.live && !!this.view.state && this.view.state !== "listening" && this.view.state !== "holding";
 	}
 
+	/** The person is talking: a request may be on its way. */
+	get hearing() {
+		return !!this.live && this.heard;
+	}
+	private heard = false;
+
 	/** The chat composer's voice, when voice is on and ToolBelt takes it. */
 	composer(ctx: Context | undefined): ComposerVoice | undefined {
 		if (!ctx?.capabilities.has("ui.voice") || !this.o.settings().on) return undefined;
@@ -227,6 +233,7 @@ export class Talk {
 		switch (m.type) {
 			case "state": {
 				const was = this.view.state;
+				this.heard = !!m.hearing;
 				this.view = { ...this.view, state: m.state, words: m.words, hint: m.hint };
 				// Back to listening after an answer was spoken: the agent can tidy up now.
 				if (m.state === "listening" && (was === "speaking" || was === "thinking" || was === "waiting")) this.o.idle?.();

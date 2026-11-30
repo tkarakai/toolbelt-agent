@@ -74,6 +74,15 @@ describe("the voice engine", () => {
 		h.engine.close();
 	});
 
+	test("the strip's state says when the person is being heard", async () => {
+		const h = harness({ said: ["Mm-hmm."] });
+		await h.feed(loud(0.5));
+		expect(h.out.filter((m) => m.type === "state").at(-1)).toMatchObject({ state: "listening", hearing: true });
+		await h.feed(quiet(2));
+		expect(h.out.filter((m) => m.type === "state").at(-1)).not.toHaveProperty("hearing");
+		h.engine.close();
+	});
+
 	test("fillers and lone words get no answer", async () => {
 		const h = harness({ said: ["Mm-hmm."] });
 		await h.feed(concat(loud(0.6), quiet(2)));

@@ -93,7 +93,7 @@ export type TurnSummary = {
 
 export type EngineOut =
 	/** What the strip shows: the state, the words heard so far in the person's turn, and a hint. */
-	| { type: "state"; state: VoiceState; words?: string; hint?: string }
+	| { type: "state"; state: VoiceState; words?: string; hint?: string; hearing?: true }
 	/** A turn got no answer (`turn`, so "That was me" can answer it when it was the voice check). */
 	| { type: "ignored"; turn: number; reason: "not-me" | "noise"; text: string }
 	/** The person's turn, as it goes to the agent; `continues`: it replaces the last turn (joined). */
@@ -324,7 +324,7 @@ export class VoiceEngine {
 		else state = "listening";
 		const hint = state === "waiting" ? "Tap Allow or Deny" : state === "thinking" && this.catchingUp ? "Catching up on the conversation…" : undefined;
 		const words = this.detector.active || this.holding ? this.words : undefined;
-		const next = { type: "state" as const, state, ...(words ? { words } : {}), ...(hint ? { hint } : {}) };
+		const next = { type: "state" as const, state, ...(words ? { words } : {}), ...(hint ? { hint } : {}), ...(this.detector.active ? { hearing: true as const } : {}) };
 		const key = JSON.stringify(next);
 		if (key === this.shown) return;
 		this.shown = key;

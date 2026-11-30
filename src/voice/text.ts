@@ -248,7 +248,7 @@ const NEVER_LAST = new Set([
 	"az", "egy", "és", "hogy", "de", "vagy", "mert", "ha", "mint", "amikor", "ami", "aki", "illetve",
 ]);
 /** Auxiliaries and copulas: a request almost never ends on one, but speech-to-text may put a full stop after it ("…I'm looking for is."). */
-const AUX_LAST = new Set(["is", "are", "was", "were", "am", "can", "could", "would", "will", "should", "do", "does", "did", "has", "have", "had", "must", "might", "shall"]);
+const AUX_LAST = new Set(["is", "are", "was", "were", "am", "can", "could", "would", "will", "should", "do", "does", "did", "has", "have", "had", "must", "might", "shall", "be", "been"]);
 /** Words a sentence rarely ends on without a question mark: prepositions, question words ("what is it about?" is fine). */
 const RARELY_LAST = new Set([...AUX_LAST, "about", "to", "for", "with", "in", "on", "at", "from", "into", "what", "which", "who", "where", "when", "how", "why", "so", "like", "that", "this", "these", "those", "some", "any", "i", "we", "you", "me"]);
 

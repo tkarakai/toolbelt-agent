@@ -202,7 +202,7 @@ export class ModelApiAgent {
 	 * The chat's summary, written from its leaner transcript (superseded screen reads left out) and
 	 * kept short, by the summary model when one is set. Undefined lets pi-durable write its own.
 	 */
-	private async summarize(messages: readonly import("@earendil-works/pi-ai").Message[]): Promise<string | undefined> {
+	private async summarize(messages: readonly import("@earendil-works/pi-ai").Message[], signal?: AbortSignal): Promise<string | undefined> {
 		const c = this.config;
 		const target = { ...c, model: c.summaryModel || c.model };
 		const models = createModels();
@@ -213,7 +213,7 @@ export class ModelApiAgent {
 		const answer = await models.completeSimple(
 			model,
 			{ systemPrompt: SUMMARY_PROMPT, messages: [{ role: "user", content: transcript(pruneStaleReads(messages)), timestamp: started }] },
-			{ maxTokens: SUMMARY_TOKENS, ...(c.thinking === "off" ? {} : { reasoning: "low" }) } as never,
+			{ maxTokens: SUMMARY_TOKENS, ...(signal ? { signal } : {}), ...(c.thinking === "off" ? {} : { reasoning: "low" }) } as never,
 		);
 		const text = ((answer.content ?? []) as Content[]).filter((x) => x.type === "text").map((x) => x.text ?? "").join("").trim();
 		if (answer.stopReason === "error" || answer.stopReason === "aborted" || !text) {
@@ -272,8 +272,10 @@ export class ModelApiAgent {
 				beforeProviderRequest: (request, api) => (this.warming.has(String(api.conversationId)) ? { payload: warmUp(request.model.api, request.payload) } : undefined),
 			}),
 			hook(CompactionTask, {
-				beforeCompact: async (compaction) => {
-					const summary = await this.summarize(compaction.messages).catch(() => undefined);
+				beforeCompact: async (compaction, api, ctx) => {
+					// Stopped with its compaction (a cancelled turn aborts it), so the server stops writing it.
+					const signal = (api as { signal?: AbortSignal }).signal ?? ctx.abortSignal;
+					const summary = await this.summarize(compaction.messages, signal).catch(() => undefined);
 					return summary ? { kind: "summary" as const, summary } : undefined;
 				},
 			}),
@@ -444,8 +446,10 @@ function thoughtOf(content: Content[]) {
 export function compactionSettings(context: number) {
 	const quarter = Math.floor(context / 4);
 	// No summaries in the background: an idle chat is summarized when the plugin says it's idle
-	// (`idle`); this threshold is the safety net, when a chat grows within one long answer.
-	return { enabled: true, reserveTokens: Math.min(16_384, quarter), keepRecentTokens: quarter, backgroundTokens: 0 };
+	// (`idle`); this threshold is the safety net, when a chat grows within one long answer. An eighth
+	// kept verbatim (the last exchange or two) leaves room for several answers before the next
+	// summary: a quarter left a summarized 32k chat at 10-14k tokens, two answers from 16k.
+	return { enabled: true, reserveTokens: Math.min(16_384, quarter), keepRecentTokens: Math.floor(context / 8), backgroundTokens: 0 };
 }
 
 /**

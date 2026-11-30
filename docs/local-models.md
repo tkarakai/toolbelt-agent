@@ -59,8 +59,9 @@ twice as fast as Claude Code on the same model.
 ### Long chats
 
 A chat that outgrows the context is summarized: older messages become a short summary. Model API
-does it when you're not waiting: a moment after an answer (or after a spoken answer has finished),
-once a chat fills half the context. Then it sends the server one tiny request with the shortened
+does it when you're not waiting: a moment after an answer (or after a spoken answer has finished,
+longer when the answer asked you something, and never while you're talking), once a chat fills
+half the context. Then it sends the server one tiny request with the shortened
 chat, so the next question doesn't wait for the server to read it. Screen reads the agent repeated
 within one question are left out of its requests, so chats grow more slowly. If a chat outgrows
 three quarters of the context within one answer, the answer waits for a summary, and the chat's

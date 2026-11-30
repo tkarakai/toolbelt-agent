@@ -62,6 +62,8 @@ describe("textCompleteness", () => {
 		expect(textCompleteness("Show me the tasks that are due, um.")).toBe("incomplete");
 		expect(textCompleteness("Which processes are using the")).toBe("incomplete");
 		expect(textCompleteness("I want to check OnTrack and")).toBe("incomplete");
+		expect(textCompleteness("Writing my resume. That's the first task. The second task would be")).toBe("incomplete");
+		expect(textCompleteness("The second one would be.")).toBe("doubtful");
 		expect(textCompleteness("Ez azért van, mert")).toBe("incomplete");
 		expect(textCompleteness("So the thing I'm looking for is")).toBe("incomplete");
 	});

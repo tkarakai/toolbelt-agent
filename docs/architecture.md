@@ -159,12 +159,15 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **M
     changes the prompt from there on, and the server would work through everything after it again.
     The stored history keeps every read.
   - *Idle summaries* (`_toolbelt/idle`, an ACP extension method; `ModelApiAgent.idle`): the plugin
-    calls it a moment after an answer (and, while talking, once the voice has finished speaking).
+    calls it a moment after an answer (and, while talking, 2 s after the voice has finished
+    speaking), 8 s after an answer that asked something, and never while the person is talking
+    (the engine's state says `hearing`).
     When the last request's size (its usage) is past `IDLE_SUMMARY_SHARE` (half the context), the
     agent asks pi-durable for a manual compaction, waits for it to be placed, then warms the cache.
     Automatic compaction runs only at the blocking threshold (`compactionSettings`: `reserveTokens` a
     quarter of the context, no background compaction), a safety net for a chat that grows within one
-    answer.
+    answer. A summary keeps an eighth of the context verbatim (`keepRecentTokens`). A cancelled turn
+    aborts a compaction in progress, and its summary request with it.
   - *Short summaries* (a `beforeCompact` hook, `summarize`): at most `SUMMARY_TOKENS` (600) from a
     plain transcript of the leaner context (`transcript`: tool results cut to 600 characters,
     thinking left out) with `SUMMARY_PROMPT`, by `SUMMARY_MODEL` when set. A failure lets pi-durable
