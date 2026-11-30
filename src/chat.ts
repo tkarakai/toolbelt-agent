@@ -4,8 +4,11 @@
 import type { Message } from "@toolbelt/sdk";
 import type { SessionUpdate, ToolCall } from "./acp";
 
-/** Messages sent in full; older ones are summarized, so long chats stay small to render. */
-export const VISIBLE_MESSAGES = 80;
+/**
+ * The person's messages and the agent's answers shown at first, and how many more each "Show
+ * earlier" adds: the steps between them don't count. Long chats stay small to render.
+ */
+export const VISIBLE_TURNS = 40;
 const DETAIL_LIMIT = 4000;
 
 /** What a tool call shows while ToolBelt waits for the person to answer its approval dialog. */
@@ -133,12 +136,17 @@ export class Chat {
 		return false;
 	}
 
-	/** What to render: the most recent messages, with a note for the rest. */
-	visible(): Message[] {
+	/**
+	 * What to render: the last `turns` messages from the person or the agent, with the steps
+	 * between them, and how many such messages come before (`hidden`).
+	 */
+	visible(turns = VISIBLE_TURNS): { messages: Message[]; hidden: number } {
 		const copy = (m: Message): Message => ({ ...m, ...(m.tool ? { tool: { ...m.tool } } : {}) });
-		if (this.messages.length <= VISIBLE_MESSAGES) return this.messages.map(copy);
-		const hidden = this.messages.length - VISIBLE_MESSAGES;
-		return [{ role: "system", text: `${hidden} earlier message${hidden === 1 ? "" : "s"} not shown` }, ...this.messages.slice(-VISIBLE_MESSAGES).map(copy)];
+		const isTurn = (m: Message) => m.role === "user" || m.role === "assistant";
+		let from = this.messages.length;
+		for (let seen = 0; from > 0 && seen < turns; ) if (isTurn(this.messages[--from]!)) seen++;
+		const hidden = this.messages.slice(0, from).filter(isTurn).length;
+		return { messages: (hidden ? this.messages.slice(from) : this.messages).map(copy), hidden };
 	}
 
 	/** The last thing the agent said, for the ask bar's one-line summary. */

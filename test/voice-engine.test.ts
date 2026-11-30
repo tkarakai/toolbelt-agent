@@ -156,8 +156,34 @@ describe("the voice engine", () => {
 		h.engine.close();
 	});
 
-	test("a tool call before any words gets a short acknowledgement, never the plugin's name, and not the same twice running", async () => {
-		const h = harness({ said: ["What's overdue?", "And tomorrow?"], answer: () => [{ kind: "tool", plugin: "ontrack" }, { kind: "text", text: "Two tasks." }] });
+	test("one action is answered without filler; a second one, or a long wait, gets a short acknowledgement", async () => {
+		const one = harness({ said: ["Banana's done."], answer: () => [{ kind: "tool", plugin: "ontrack" }, { kind: "text", text: "Bananas settled." }] });
+		await one.feed(concat(loud(1), quiet(0.5)));
+		expect(one.spoken).toEqual(["Bananas settled."]);
+		one.engine.close();
+
+		let release!: () => void;
+		const gate = new Promise<void>((r) => (release = r));
+		const slow = harness({
+			said: ["What's overdue?"],
+			config: { ackAfterMs: 300 },
+			stream: async function* () {
+				await gate;
+				yield { kind: "text", text: "Nothing is." };
+			},
+		});
+		await slow.feed(concat(loud(1), quiet(0.5)));
+		expect(slow.spoken).toEqual([]);
+		await new Promise((r) => setTimeout(r, 900));
+		expect(ACKS).toContain(slow.spoken[0]!);
+		expect(slow.spoken).toHaveLength(1);
+		release();
+		await settle();
+		slow.engine.close();
+	});
+
+	test("a second tool call before any words gets a short acknowledgement, never the plugin's name, and not the same twice running", async () => {
+		const h = harness({ said: ["What's overdue?", "And tomorrow?"], answer: () => [{ kind: "tool", plugin: "ontrack" }, { kind: "tool", plugin: "ontrack" }, { kind: "text", text: "Two tasks." }] });
 		await h.feed(concat(loud(1), quiet(0.5)));
 		expect(clips(h.out)).toEqual(["t1.1", "t1.2"]);
 		expect(ACKS).toContain(h.spoken[0]!);
@@ -312,6 +338,24 @@ describe("the voice engine", () => {
 		h.advance(100);
 		await new Promise((r) => setTimeout(r, 1100));
 		expect(h.out.filter((m) => m.type === "end")).toEqual([{ type: "end", reason: "quiet" }]);
+		h.engine.close();
+	});
+
+	test("muted: a turn being heard is dropped, and the quiet spell waits for unmuting", async () => {
+		const h = harness({ said: ["Show me the overdue"], config: { idleCloseMs: 50 } });
+		await h.feed(loud(0.6));
+		h.engine.mute(true);
+		await settle();
+		await h.feed(quiet(1));
+		expect(h.asked).toEqual([]);
+		h.advance(1000);
+		await new Promise((r) => setTimeout(r, 1100));
+		expect(h.out.some((m) => m.type === "end")).toBe(false);
+		h.engine.mute(false);
+		await settle();
+		h.advance(100);
+		await new Promise((r) => setTimeout(r, 1100));
+		expect(h.out.filter((m) => m.type === "end")).toHaveLength(1);
 		h.engine.close();
 	});
 });

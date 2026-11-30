@@ -68,7 +68,8 @@ The only surface is `floating`. `src/ui.ts` renders it as a pure function of the
   composer disabled.
 
 Renders are coalesced to at most one per 100 ms while an answer streams, and the conversation
-sends the most recent 80 messages (`VISIBLE_MESSAGES`) with a note for the rest, so long chats stay
+sends the last 40 of the person's messages and the agent's answers (`VISIBLE_TURNS`, with the steps
+between them) and offers the rest 40 at a time (the conversation's `more`, action `earlier`), so long chats stay
 far inside Toolbelt's 30 renders/s and 4 MiB limits. The conversation lives in plugin memory and
 resets on restart.
 
@@ -346,11 +347,13 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     next.", `QUEUED`); "stop" stops either way. Picking up again before the reply could be heard,
     and before the agent acts, joins both parts. Answers are split into phrases
     (`PhraseSplitter`) and spoken as they stream. The voice's own phrases (`local`; never part of
-    what `cut` reports): a short acknowledgement when the agent starts working before saying
-    anything (`ACKS`, 14 variations, never the same twice running), "I need your OK on the screen"
-    once per approval wait (`WAITING`, at most every 20 s), "Still on it." after 8 s of quiet while
-    it works and every 15 s after (`stillFirstMs`, `stillAgainMs`), and "I'm here." for a check-in
-    while idle (`HERE`).
+    what `cut` reports): a short acknowledgement when the work will take a while and nothing was said
+    yet, as the second tool call starts or after 5 s (`ACKS`, `ackAfterMs`, 14 variations, never the
+    same twice running; one action is usually answered within about 4 s, so it gets none), "I need
+    your OK on the screen" once per approval wait (`WAITING`, at most every 20 s), "Still on it."
+    after 15 s of quiet while it works and every 30 s after (`stillFirstMs`, `stillAgainMs`), and
+    "I'm here." for a check-in while idle (`HERE`). Muting (`voice.mute`) drops a turn being heard
+    and stops the quiet spell counting until unmuted.
   - `runtime.ts`: loads onnxruntime from the payload (or the dependency when developing) and finds
     the models. Nothing is downloaded at runtime.
 - **The controller** (`src/talk.ts`) starts an engine per voice session (the models load on the
@@ -367,9 +370,12 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   `voice/voiceprint.json` (mode 600) and `onlyMe` is turned on.
 - **The window**: the chat composer gets `voice` when voice is on and ToolBelt offers `ui.voice`;
   the agents list gets a Voice row (`voice-settings`) opening the Voice settings page (form `voice`:
-  `on`, `stt`, `tts`, `voice`, `longWait`, `idle`; the "Only answer me" card with `voice-enroll`,
+  `on`, `stt`, `tts`, `voice`, `longWait`, `idle`, `show`; the "Only answer me" card with `voice-enroll`,
   `voice-forget` and form `voice-only`). The server's speech models are listed when the page opens
-  (`/models/status` on oMLX, else names) and with `voice-models`.
+  (`/models/status` on oMLX, else names) and with `voice-models`. For Kokoro the Voice choice lists
+  only the voices graded C+ or better, best first, each with accent, gender, grade and what stands
+  out (`src/voice/voices.ts`). With `show: "voice"` (Voice only) the window stays a bar while
+  talking, even while the agent works, showing its current step; Show the chat opens the panel.
 - **Packaging**: `scripts/voice-models.ts` fetches the three models from pinned sources (a Silero
   commit, a Smart Turn revision, a sherpa-onnx release) and checks their SHA-256;
   `scripts/build.ts` copies them, onnxruntime-node's JavaScript with its darwin-arm64 binding and

@@ -10,15 +10,24 @@ import { ModelKeeper, NOTIFY_AFTER, type KeepState } from "./keeper";
 import { isLocal, listModels, pingModel, preset, readConfig, type Api, type Config } from "./model-api/config";
 import { AgentSession, PREPARED_AGENT, sweepUnusedSessions, type SessionOptions } from "./session";
 import { customId, exists, findCustom, isCustom, loadSettings, MODEL_API_DEFAULTS, MODEL_API_KEY, SECRET_KEY, saveSettings, secretPrefix, type BuiltInId, type ConnectionId, type ModelApiSettings, type Settings, type Var } from "./settings";
+import { VISIBLE_TURNS } from "./chat";
 import { HEARD, Talk } from "./talk";
 import { newId, Threads, titleOf, type Keep } from "./threads";
-import { actions, dirty, floating, FORMS, SUGGESTIONS, type ModelList, type Page, type SpeechModels, type TestResult } from "./ui";
+import { actions, dirty, EARLIER_STEP, floating, FORMS, SUGGESTIONS, type ModelList, type Page, type SpeechModels, type TestResult } from "./ui";
 import { IDLE_CLOSE, LONG_WAITS, type VoiceSettings } from "./settings";
 
 const data = dataDir();
 let settings: Settings = loadSettings(data);
 let page: Page = { view: settings.active ? "chat" : "agents" };
 let collapsed = false;
+/** The person's messages and the agent's answers the chat shows; Show earlier adds more. */
+let turns = VISIBLE_TURNS;
+/** The chat's messages to render: earlier ones on request where ToolBelt offers it, else a note. */
+const shown = (c: Context) => {
+	const { messages, hidden } = session.chat.visible(turns);
+	if (c.capabilities.has("ui.conversation-more")) return { messages, earlier: hidden };
+	return { messages: hidden ? [{ role: "system" as const, text: `${hidden} earlier message${hidden === 1 ? "" : "s"} not shown` }, ...messages] : messages };
+};
 let found: Partial<Record<string, string | null>> = {};
 /** Agents being edited: a custom agent's setup, a built-in agent's `vars`, or the Model API's settings. */
 const drafts = new Map<ConnectionId, Draft>();
@@ -204,9 +213,13 @@ const talk = new Talk({
 	server: speechServer,
 	session,
 	ask: (text) => {
-		collapsed = false;
+		// Voice only keeps the window a bar while talking.
+		if (settings.voice.show !== "voice") collapsed = false;
 		page = { view: "chat" };
 		return ask(text, true);
+	},
+	started: () => {
+		if (settings.voice.show === "voice") collapsed = true;
 	},
 	changed,
 	idle: () => scheduleIdle(2000),
@@ -236,6 +249,7 @@ function newChat() {
 	session.reset();
 	thread = null;
 	collapsed = false;
+	turns = VISIBLE_TURNS;
 	void prepare();
 }
 
@@ -248,6 +262,7 @@ function openThread(id: string): boolean {
 	session.restore(saved.messages, { sessionId: saved.sessionId, agent: saved.agent });
 	thread = id;
 	collapsed = false;
+	turns = VISIBLE_TURNS;
 	page = { view: "chat" };
 	return true;
 }
@@ -453,7 +468,7 @@ export const definition: PluginDefinition = {
 				collapsed,
 				status: session.status,
 				problem: session.problem,
-				messages: session.chat.visible(),
+				...shown(c),
 				lastAnswer: session.chat.lastAnswer(),
 				found,
 				drafts,
@@ -494,6 +509,7 @@ export const definition: PluginDefinition = {
 			else if (field === "stt" || field === "tts" || field === "voice") v[field] = String(value ?? "");
 			else if (field === "longWait" && LONG_WAITS.includes(Number(value))) v.longWait = Number(value);
 			else if (field === "idle" && IDLE_CLOSE.includes(Number(value))) v.idle = Number(value);
+			else if (field === "show" && (value === "chat" || value === "voice")) v.show = value;
 			else return false;
 			// Another voice model: its own voices.
 			if (field === "tts") v.voice = "";
@@ -530,6 +546,7 @@ export const definition: PluginDefinition = {
 			} else if (field === "recent") save({ ...settings, recent: value === true });
 		} else if (name === "collapse") collapsed = true;
 		else if (name === "expand") collapsed = false;
+		else if (name === "earlier") turns += EARLIER_STEP;
 		else if (name === "settings") {
 			// From a problem in the chat, straight to the agent in use.
 			page = (payload as { rowId?: string })?.rowId === "problem" && settings.active ? { view: "agent", id: settings.active } : { view: "agents" };

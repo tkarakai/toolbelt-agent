@@ -53,7 +53,9 @@ item spins while the agent works and shows a dot when it answers while minimized
 With ToolBelt 0.11.0 or newer, the gear's **Voice** page turns on talking: a microphone shows
 beside the box (and ⌘⇧K starts a conversation from anywhere in ToolBelt). Speak; the box becomes a
 strip that shows what it heard and what it's doing, your question lands in the chat, and the answer
-is spoken as it streams. Talk over it to interrupt, tap **End** or press Esc to stop. Speech runs on
+is spoken as it streams. Talk over it to interrupt, **Mute** to pause the microphone, tap **End** or
+press Esc to stop. **Voice only** keeps the window small while you talk, so you watch your screens
+change instead of the chat. Speech runs on
 the Model API server (oMLX with Parakeet and Kokoro; see [docs/local-models.md](docs/local-models.md#voice)),
 with any agent in use. **Only answer me** records three sentences so it answers only your voice. Voice
 is off by default and loads nothing until you start talking.

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { validateTree } from "@toolbelt/sdk/validation";
 import type { Node } from "@toolbelt/sdk";
 import { DEFAULTS, MODEL_API_DEFAULTS, type Settings } from "../src/settings";
-import { askSuggestions, floating, SUGGESTIONS, type ModelList, type ViewState } from "../src/ui";
+import { actions, askSuggestions, floating, SUGGESTIONS, type ModelList, type ViewState } from "../src/ui";
 import type { ThreadMeta } from "../src/threads";
 
 const base: ViewState = {
@@ -105,6 +105,15 @@ test("a conversation is a panel; working shows Stop and disables the composer", 
 	expect(busy).toMatchObject({ busy: true, subtitle: "Claude Code · working…" });
 	expect(busy.actions!.map((a) => a.id)).toEqual(["stop", "settings"]);
 	expect((busy.children.at(-1) as any).action.disabled).toBe(true);
+});
+
+test("a long chat offers its earlier messages, a step at a time", () => {
+	const messages = [{ role: "user" as const, text: "hi" }, { role: "assistant" as const, text: "Hello" }];
+	const chat = (t: ReturnType<typeof view>) => t.children.find((c) => c.type === "conversation") as any;
+	expect(chat(view({ messages })).more).toBeUndefined();
+	expect(chat(view({ messages, earlier: 7 })).more).toEqual({ id: "earlier", label: "Show 7 earlier messages" });
+	expect(chat(view({ messages, earlier: 95 })).more.label).toBe("Show 40 of 95 earlier messages");
+	expect(actions({ settings: base.settings, threads: [] }).earlier).toEqual({ effect: "view" });
 });
 
 test("folded back, the bar shows the last answer's first line", () => {
@@ -306,13 +315,27 @@ test("voice settings: models from the server, pauses, the quiet spell, and only 
 	const t = view({ page: { view: "voice" }, voice: voiceView({ models: { state: "ok", stt: ["parakeet-tdt-0.6b-v3"], tts: ["Kokoro-82M-bf16"], voices: ["af_heart", "am_adam"] } }) });
 	expect(t.subtitle).toBe("Voice settings");
 	const form = t.children.find((c) => c.type === "form") as Extract<Node, { type: "form" }>;
-	expect(form.fields.map((f) => f.id)).toEqual(["on", "stt", "tts", "voice", "longWait", "idle"]);
+	expect(form.fields.map((f) => f.id)).toEqual(["on", "stt", "tts", "voice", "longWait", "idle", "show"]);
+	expect((form.fields[3] as { options: { value: string; label: string }[] }).options.map((o) => o.label)).toEqual(["Best available (Heart)", "Heart"]); // am_adam is graded F+
 	expect((form.fields[1] as { options: { value: string }[] }).options.map((o) => o.value)).toEqual(["", "parakeet-tdt-0.6b-v3"]);
 	expect(card(t)).toMatchObject({ id: "only-me", actions: [{ id: "voice-enroll", label: "Record my voice" }], children: [] });
 	const enrolled = view({ page: { view: "voice" }, voice: voiceView({ hasVoiceprint: true }) });
 	expect(card(enrolled)).toMatchObject({ actions: [{ label: "Record again" }, { id: "voice-forget", tone: "destructive" }], children: [{ type: "form", id: "voice-only" }] });
 	const empty = view({ page: { view: "voice" }, voice: voiceView({ models: { state: "ok", stt: [], tts: [], voices: [] } }) });
 	expect(empty.children.some((c) => c.type === "text" && c.text.includes("Parakeet"))).toBe(true);
+});
+
+test("voice only: while talking, the window stays a bar with what the agent is doing", () => {
+	const messages = [{ role: "user" as const, text: "Add bread" }, { role: "tool" as const, text: "Running New task in OnTrack › Tasks", tool: { name: "run_action" } }];
+	const talking = { composer: { label: "Talk", state: "thinking" as const }, models: null, hasVoiceprint: false, enroll: { composer: { label: "Talk" }, step: 0 } };
+	const settings = { ...base.settings, voice: { ...base.settings.voice, show: "voice" as const } };
+	const t = view({ settings, messages, collapsed: true, status: "working", voice: talking });
+	expect(t).toMatchObject({ mode: "bar", busy: true });
+	expect(t.actions!.map((a) => a.id)).toEqual(["stop", "expand", "settings"]);
+	expect(t.children[0]).toEqual({ type: "text", text: "Running New task in OnTrack › Tasks", tone: "muted" });
+	// Showing the chat, or the chat setting: the panel as usual.
+	expect(view({ settings, messages, collapsed: false, status: "working", voice: talking }).mode).toBe("panel");
+	expect(view({ messages, collapsed: true, status: "working", voice: talking }).mode).toBe("panel");
 });
 
 test("enrolling: one sentence at a time on a strip-only composer", () => {

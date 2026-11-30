@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Chat, VISIBLE_MESSAGES, WAITING, toolName } from "../src/chat";
+import { Chat, VISIBLE_TURNS, WAITING, toolName } from "../src/chat";
 
 test("streams an answer into one message and settles it", () => {
 	const chat = new Chat();
@@ -26,13 +26,20 @@ test("tool calls are rows that update in place, named without the server prefix"
 	expect(toolName({ name: "toolbelt.show_screen" })).toBe("show_screen");
 });
 
-test("long conversations show the recent messages and say how many are hidden", () => {
+test("long conversations show the recent messages, steps between them not counted, and how many come before", () => {
 	const chat = new Chat();
-	for (let i = 0; i < VISIBLE_MESSAGES + 5; i++) chat.user(`q${i}`);
-	const visible = chat.visible();
-	expect(visible).toHaveLength(VISIBLE_MESSAGES + 1);
-	expect(visible[0]).toEqual({ role: "system", text: "5 earlier messages not shown" });
-	expect(visible.at(-1)!.text).toBe(`q${VISIBLE_MESSAGES + 4}`);
+	for (let i = 0; i < VISIBLE_TURNS + 5; i++) {
+		chat.user(`q${i}`);
+		chat.apply({ sessionUpdate: "tool_call", toolCallId: `t${i}`, title: "read_screen", status: "completed" } as never);
+	}
+	const shown = chat.visible();
+	expect(shown.hidden).toBe(5);
+	expect(shown.messages.filter((m) => m.role === "user")).toHaveLength(VISIBLE_TURNS);
+	expect(shown.messages[0]!.text).toBe("q5");
+	expect(shown.messages.at(-1)!.role).toBe("tool");
+	// Earlier ones on request, down to the first.
+	expect(chat.visible(VISIBLE_TURNS * 2)).toMatchObject({ hidden: 0 });
+	expect(chat.visible(VISIBLE_TURNS * 2).messages[0]!.text).toBe("q0");
 });
 
 test("a ToolBelt call waiting for the person's approval says so until it settles", () => {

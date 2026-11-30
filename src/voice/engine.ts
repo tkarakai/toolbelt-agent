@@ -35,9 +35,14 @@ export type EngineConfig = {
 	longWaitMs: number;
 	/** The wait when Smart Turn hesitates but the words are a whole sentence. */
 	shortWaitMs: number;
-	/** Say a short "One sec." (`ACKS`) when the agent starts working before saying anything. */
+	/**
+	 * Say a short "One sec." (`ACKS`) when the agent's work will take a while and it hasn't said
+	 * anything: as its second tool call starts, or after `ackAfterMs`. A single action is usually
+	 * answered within about 4 s, so it gets no filler.
+	 */
 	ack: boolean;
 	/** Quiet while the agent works before it says it's still on it, then between reminders. */
+	ackAfterMs: number;
 	stillFirstMs: number;
 	stillAgainMs: number;
 	/**
@@ -58,8 +63,9 @@ export const ENGINE_DEFAULTS: EngineConfig = {
 	longWaitMs: 4500,
 	shortWaitMs: 600,
 	ack: true,
-	stillFirstMs: 8000,
-	stillAgainMs: 15000,
+	ackAfterMs: 5000,
+	stillFirstMs: 15_000,
+	stillAgainMs: 30_000,
 	bargeInMs: 1200,
 };
 
@@ -304,9 +310,29 @@ export class VoiceEngine {
 		this.lastActivity = this.now();
 	}
 
+	/**
+	 * The person muted the microphone, or unmuted it: no audio arrives meanwhile. A turn being heard
+	 * is dropped, and the muted time doesn't count towards ending a quiet conversation.
+	 */
+	mute(on: boolean) {
+		this.chain = this.chain.then(() => {
+			this.muted = on;
+			if (on) {
+				this.detector.reset();
+				this.tentative = null;
+				this.holding = false;
+				this.words = undefined;
+				if (this.ducked) this.duck(false);
+			}
+			this.touch();
+			this.show();
+		});
+	}
+	private muted = false;
+
 	private checkIdle() {
 		const ms = this.config.idleCloseMs;
-		if (!ms || this.closed || this.busy || this.detector.active || this.waiting) return;
+		if (!ms || this.closed || this.busy || this.detector.active || this.waiting || this.muted) return;
 		if (this.now() - this.lastActivity >= ms) {
 			this.lastActivity = Infinity; // once, until something happens again
 			this.d.out({ type: "end", reason: "quiet" });
@@ -551,9 +577,15 @@ export class VoiceEngine {
 			wake?.();
 		};
 		live.say = (text) => say(text, true);
-		// A long quiet stretch while the agent works: say it's still on it.
+		// Nothing said a while after the question: "One sec." Then, after long quiet stretches, that
+		// it's still on it.
+		let tools = 0;
 		const still = setInterval(() => {
 			if (answered || abort.signal.aborted || this.waiting || queue.length || this.outstanding.size) return;
+			if (!said && this.config.ack) {
+				if (performance.now() - t0 >= this.config.ackAfterMs) say(this.pick(ACKS), true);
+				return;
+			}
 			if (performance.now() - lastProgress < (stills ? this.config.stillAgainMs : this.config.stillFirstMs)) return;
 			stills++;
 			say(this.pick(STILL), true);
@@ -567,7 +599,7 @@ export class VoiceEngine {
 					for (const p of splitter.push(e.text)) say(p);
 				} else if (e.kind === "tool") {
 					live.acting = true;
-					if (this.config.ack && !said) say(this.pick(ACKS), true);
+					if (this.config.ack && !said && ++tools >= 2) say(this.pick(ACKS), true);
 				} else if (e.kind === "catching-up") {
 					if (e.on && !this.catchingUp) {
 						say(this.pick(CATCHING_UP), true);

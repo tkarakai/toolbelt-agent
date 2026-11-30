@@ -65,8 +65,10 @@ export type VoiceSettings = {
 	idle: number;
 	/** Only answer the enrolled voice (the voiceprint is in the data folder). */
 	onlyMe: boolean;
+	/** While talking: the chat, or the voice only (the window stays a bar with what it's doing). */
+	show: "chat" | "voice";
 };
-export const VOICE_DEFAULTS: VoiceSettings = { on: false, stt: "", tts: "", voice: "", longWait: 4500, idle: 30, onlyMe: false };
+export const VOICE_DEFAULTS: VoiceSettings = { on: false, stt: "", tts: "", voice: "", longWait: 4500, idle: 30, onlyMe: false, show: "chat" };
 export const LONG_WAITS = [3000, 4500, 6000];
 export const IDLE_CLOSE = [15, 30, 0];
 
@@ -80,6 +82,7 @@ function parseVoice(raw: unknown): VoiceSettings {
 		longWait: LONG_WAITS.includes(r.longWait as number) ? (r.longWait as number) : VOICE_DEFAULTS.longWait,
 		idle: IDLE_CLOSE.includes(r.idle as number) ? (r.idle as number) : VOICE_DEFAULTS.idle,
 		onlyMe: r.onlyMe === true,
+		show: r.show === "voice" ? "voice" : "chat",
 	};
 }
 

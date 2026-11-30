@@ -10,6 +10,7 @@ import type { Problem, Status } from "./session";
 import { findCustom, IDLE_CLOSE, isCustom, LONG_WAITS, MODEL_API_KEY, secretPrefix, type ConnectionId, type ModelApiSettings, type Settings, type Var } from "./settings";
 import { ENROLL_COMPOSER, ENROLL_SENTENCES, HEARD } from "./talk";
 import type { ThreadMeta } from "./threads";
+import { GOOD_VOICES, voiceChoices } from "./voice/voices";
 
 export const DOCS = "https://github.com/tkarakai/toolbelt-agent/blob/main/docs/other-agents.md";
 export const LOCAL_DOCS = "https://github.com/tkarakai/toolbelt-agent/blob/main/docs/local-models.md";
@@ -39,6 +40,7 @@ const EFFECTS: Record<string, ActionDeclaration> = {
 	"open-thread": { effect: "view" },
 	collapse: { effect: "view" },
 	expand: { effect: "view" },
+	earlier: { effect: "view" },
 	settings: { effect: "view" },
 	done: { effect: "view" },
 	back: { effect: "view" },
@@ -112,6 +114,8 @@ export type ViewState = {
 	status: Status;
 	problem: Problem | null;
 	messages: Message[];
+	/** The person's messages and the agent's answers left out before `messages` (Show earlier adds them). */
+	earlier?: number;
 	lastAnswer: string | null;
 	/** Built-in agent id → where its command was found, or null. */
 	found: Partial<Record<string, string | null>>;
@@ -136,6 +140,9 @@ export type ViewState = {
 	compacting?: boolean;
 	voice?: VoiceView;
 };
+
+/** How many earlier messages each "Show earlier" adds (the chat's `VISIBLE_TURNS`). */
+export const EARLIER_STEP = 40;
 
 const ACTIONS = {
 	settings: { id: "settings", label: "Settings", icon: "settings" },
@@ -169,19 +176,24 @@ export function floating(s: ViewState): Node {
 		action: { id: "ask", label: "Ask", icon: "sparkles", disabled: busy && !s.voice?.composer?.state },
 		...(s.voice?.composer ? { voice: s.voice.composer } : {}),
 	};
-	if (!s.messages.length || (s.collapsed && !busy)) {
+	// Voice only: while talking, the window stays a bar with what the agent is doing.
+	const voiceOnly = s.settings.voice.show === "voice" && !!s.voice?.composer?.state;
+	if (!s.messages.length || (s.collapsed && (!busy || voiceOnly))) {
 		const last = s.lastAnswer?.replace(/[*_`#>]/g, "").split("\n").find((l) => l.trim());
+		const step = busy ? s.messages.at(-1) : undefined;
+		const line = busy ? (s.waiting ? "Waiting for your approval in ToolBelt" : s.compacting ? "Catching up on the conversation…" : step?.role === "tool" ? step.text : undefined) : last;
 		return {
 			type: "floating",
 			mode: "bar",
 			subtitle: name,
 			busy,
 			suggestions: s.messages.length ? [] : askSuggestions(s),
-			actions: [...(s.messages.length ? [ACTIONS.expand] : []), ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.settings],
-			children: [...(last ? [{ type: "text", text: last, tone: "muted" } as Node] : []), ...keepWarning(s), composer],
+			actions: [...(busy ? [ACTIONS.stop] : []), ...(s.messages.length ? [ACTIONS.expand] : []), ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.settings],
+			children: [...(line ? [{ type: "text", text: line, tone: "muted" } as Node] : []), ...keepWarning(s), composer],
 		};
 	}
-	const children: Node[] = [{ type: "conversation", id: "chat", messages: s.messages, empty: "Ask about your tools." }];
+	const more = s.earlier ? { more: { id: "earlier", label: `Show ${s.earlier > EARLIER_STEP ? `${EARLIER_STEP} of ${s.earlier}` : s.earlier} earlier message${s.earlier === 1 ? "" : "s"}` } } : {};
+	const children: Node[] = [{ type: "conversation", id: "chat", messages: s.messages, empty: "Ask about your tools.", ...more }];
 	if (s.problem) children.push(problemCard(s.problem));
 	children.push(...keepWarning(s), composer);
 	return {
@@ -609,6 +621,7 @@ function voiceView(s: ViewState, v: VoiceView): Node {
 	const m = v.models;
 	const choices = (list: string[], value: string, best: string) => [{ value: "", label: best }, ...[...new Set([...(value ? [value] : []), ...list])].map((id) => ({ value: id, label: id }))];
 	const list = m?.state === "ok" ? m : { stt: [], tts: [], voices: [] };
+	const voices: string[] = list.voices;
 	const children: Node[] = [
 		{
 			type: "form",
@@ -617,9 +630,27 @@ function voiceView(s: ViewState, v: VoiceView): Node {
 				{ type: "switch", id: "on", label: "Talk to the agent", value: vs.on, description: "Adds a microphone beside the box; ⌘⇧K starts talking. Speech runs on your Model API server, like the model." },
 				{ type: "select", id: "stt", label: "Speech-to-text", value: vs.stt, options: choices(list.stt, vs.stt, "Best available (Parakeet)") },
 				{ type: "select", id: "tts", label: "Voice model", value: vs.tts, options: choices(list.tts, vs.tts, "Best available (Kokoro)") },
-				{ type: "select", id: "voice", label: "Voice", value: vs.voice, options: choices(list.voices, vs.voice, "The model's usual voice") },
+				{
+					type: "combobox",
+					id: "voice",
+					label: "Voice",
+					value: vs.voice,
+					options: [{ value: "", label: voices.includes("af_heart") ? "Best available (Heart)" : "The model's usual voice" }, ...voiceChoices(voices, vs.voice)],
+					...(voices.some((id) => id in GOOD_VOICES) ? { description: "Kokoro's voices graded C+ or better (A is best), best first." } : {}),
+				},
 				{ type: "select", id: "longWait", label: "Wait through pauses up to", value: String(vs.longWait), options: LONG_WAITS.map((ms) => ({ value: String(ms), label: `${ms / 1000} s` })), description: "When you stop mid-sentence (“…due in the…”). Finished sentences are answered at once." },
 				{ type: "select", id: "idle", label: "End after quiet", value: String(vs.idle), options: IDLE_CLOSE.map((sec) => ({ value: String(sec), label: sec ? `${sec} seconds` : "Never" })) },
+				{
+					type: "select",
+					id: "show",
+					label: "While talking",
+					value: vs.show,
+					options: [
+						{ value: "chat", label: "Show the chat" },
+						{ value: "voice", label: "Voice only" },
+					],
+					description: "Voice only keeps the window small: what it heard and what it's doing, while you watch your screens change. The chat is still saved; Show the chat opens it.",
+				},
 			],
 		},
 	];

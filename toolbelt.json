@@ -29,7 +29,8 @@
       "secrets"
     ],
     "optional": [
-      "ui.voice"
+      "ui.voice",
+      "ui.conversation-more"
     ]
   },
   "data": {

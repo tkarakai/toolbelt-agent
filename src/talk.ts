@@ -53,6 +53,8 @@ export type TalkOptions = {
 	saveVoice: (next: VoiceSettings) => void;
 	/** The conversation went quiet after an answer was spoken: nobody is waiting. */
 	idle?: () => void;
+	/** A conversation started. */
+	started?: () => void;
 	/** Plugin ids → names, for "Checking OnTrack." */
 	names?: () => Record<string, string>;
 	log?: (line: string) => void;
@@ -114,6 +116,9 @@ export class Talk {
 		played: (p: VoicePlayed) => {
 			if (this.live?.session === p.session) this.live.engine?.played(p.clip, p.outcome);
 		},
+		mute: (session: string, on: boolean) => {
+			if (this.live?.session === session) this.live.engine?.mute(on);
+		},
 		stop: (session: string, reason: VoiceStopReason) => this.stopped(session, reason),
 	};
 
@@ -166,6 +171,7 @@ export class Talk {
 		const live = { session: start.session, engine: null as VoiceEngine | null, pending: [] as Int16Array[], failed: false };
 		this.live = live;
 		this.view = { state: "listening" };
+		this.o.started?.();
 		this.o.changed();
 		try {
 			const l = await this.load();

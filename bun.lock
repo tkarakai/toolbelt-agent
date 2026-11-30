@@ -108,7 +108,7 @@
 
     "@stablelib/base64": ["@stablelib/base64@1.0.1", "", {}, "sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ=="],
 
-    "@toolbelt/sdk": ["@toolbelt/sdk@/private/tmp/claude-501/-Users-tamas-worktrees-toolbelt-agent-t3-a2534c2e-20adb703e7c0d5e0/dd2f8d7b-ccfe-4fb5-9afc-999565b0a8f8/scratchpad/toolbelt-sdk-voice-dev.tgz", { "bin": { "toolbelt-release": "./release/cli.js" } }, "sha512-tuz4WgCZvIYPKFSrew+tPN3rjyOBPqWJY3vy6myFNQE/fF1kwkF4BMwkCS2yEikhzKcXwkCDBE0nVaBha8FwIA=="],
+    "@toolbelt/sdk": ["@toolbelt/sdk@/private/tmp/claude-501/-Users-tamas-worktrees-toolbelt-agent-t3-a2534c2e-20adb703e7c0d5e0/dd2f8d7b-ccfe-4fb5-9afc-999565b0a8f8/scratchpad/toolbelt-sdk-voice-dev.tgz", { "bin": { "toolbelt-release": "./release/cli.js" } }, "sha512-n18e27C96tLEAszbEh7uArhURK/+cCmZu+CF86ig3sNCCN8KwyoV8z8O1SUhz5+gJj5j1pqQh3v5juAn7gyltA=="],
 
     "@types/bun": ["@types/bun@1.4.4", "", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
 
