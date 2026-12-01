@@ -5,8 +5,9 @@
 //
 // How it behaves (tuned in the voice lab, E02, E11, E13):
 // - Listening never stops: replies run beside turn detection, so it notices you at once.
-// - Talking over it ducks the voice; 0.6 s of your voice (or a request, once transcribed) stops
-//   it, while an "mm-hmm", a cough or someone else's voice lets it go on.
+// - Talking over it stops it once you've spoken bargeInMs (or said a request, once transcribed),
+//   while an "mm-hmm", a cough or someone else's voice lets it go on at full volume. (It used to
+//   duck the voice meanwhile; every sound did that, its own echo too, and hid what it said.)
 // - Picking up again before its reply could be heard ("…property tax please. What" + "is it
 //   about?") drops the first reply: both parts are answered as one.
 // - Fillers, backchannels, lone words and cut-off fragments get no answer; "stop" just stops.
@@ -47,7 +48,7 @@ export type EngineConfig = {
 	stillAgainMs: number;
 	/**
 	 * Talking over the voice stops it once you've spoken this long. Shorter speech ("yeah", "okay")
-	 * only lowers it until it's heard: a request then stops it, an acknowledgement lets it go on.
+	 * leaves it playing until it's heard: a request then stops it, an acknowledgement lets it go on.
 	 */
 	bargeInMs: number;
 };
@@ -106,7 +107,6 @@ export type EngineOut =
 	| { type: "heard"; turn: number; text: string; continues?: number }
 	/** Audio to play: a clip is one phrase, in chunks; `last` on its final one. */
 	| { type: "play"; clip: string; pcm: Int16Array; rate: number; last: boolean }
-	| { type: "duck"; on: boolean }
 	| { type: "flush" }
 	/** What the person heard of an answer that was cut short (to mark the chat). */
 	| { type: "cut"; turn: number; spoken: string }
@@ -180,7 +180,6 @@ export class VoiceEngine {
 	private speaking = false;
 	/** Clips sent and not reported played or stopped yet. */
 	private outstanding = new Set<string>();
-	private ducked = false;
 	/** Speech while the voice speaks or the agent works: `checked` once it was long enough to stop the voice. */
 	private tentative: { startClock: number; checked?: boolean } | null = null;
 	private speechStartAt = 0;
@@ -269,7 +268,6 @@ export class VoiceEngine {
 		this.outstanding.delete(clip);
 		const phrase = this.current?.phrases.get(clip);
 		if (phrase && outcome === "played") phrase.played = true;
-		if (!this.outstanding.size) this.ducked = false;
 		this.lastPlayedAt = this.now();
 		if (clip === this.byeClip) {
 			this.byeClip = null;
@@ -319,10 +317,9 @@ export class VoiceEngine {
 		}
 		this.local.abort?.abort();
 		if (reason === "stop" || reason === "closed") this.queued = null;
-		if (this.speaking || this.outstanding.size || this.ducked) this.d.out({ type: "flush" });
+		if (this.speaking || this.outstanding.size) this.d.out({ type: "flush" });
 		this.speaking = false;
 		this.outstanding.clear();
-		this.ducked = false;
 		this.show();
 	}
 
@@ -350,7 +347,6 @@ export class VoiceEngine {
 				this.tentative = null;
 				this.holding = false;
 				this.words = undefined;
-				if (this.ducked) this.duck(false);
 			}
 			this.touch();
 			this.show();
@@ -397,12 +393,6 @@ export class VoiceEngine {
 		this.d.out(next);
 	}
 
-	private duck(on: boolean) {
-		if (this.ducked === on) return;
-		this.ducked = on;
-		this.d.out({ type: "duck", on });
-	}
-
 	private async handleAudio(chunk: Float32Array) {
 		if (this.closed) return;
 		for (const e of await this.detector.push(chunk)) {
@@ -411,7 +401,6 @@ export class VoiceEngine {
 				this.speechStartAt = this.now();
 				if (this.busy) {
 					this.tentative = { startClock: e.atMs };
-					if (this.speaking || this.outstanding.size) this.duck(true);
 				} else this.tentative = null;
 				this.holding = false;
 			} else if (e.kind === "speech-confirmed") {
@@ -420,7 +409,6 @@ export class VoiceEngine {
 				// the turn is heard (a check-in, a request to queue, or one that replaces it).
 				if (this.tentative && this.resumes(this.tentative.startClock, this.speechStartAt) && (await this.soundsLikeMe(this.detector.currentAudio()))) this.interrupt("resumed");
 			} else if (e.kind === "speech-cancel") {
-				if (this.tentative && this.ducked) this.duck(false);
 				this.tentative = null;
 			} else if (e.kind === "pause") {
 				if (e.words?.text) this.words = e.words.text;
@@ -532,7 +520,6 @@ export class VoiceEngine {
 			const summary: TurnSummary = { id, ...base, heard: heard.kind, ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false };
 			this.d.out({ type: "turn", summary });
 			if (heard.kind === "stop") this.interrupt("stop");
-			else if (this.ducked) this.duck(false);
 			if (heard.kind === "not-me") {
 				this.refused.set(id, { text, audio, endClock: t.endClock, at: this.now() });
 				while (this.refused.size > 5) this.refused.delete(this.refused.keys().next().value!);
@@ -553,7 +540,6 @@ export class VoiceEngine {
 		if (!resumed && cur && !cur.done && cur.acting && !cur.audibleAt) {
 			this.queued = { id, text: said, audio, endClock, base, speaker };
 			cur.say?.(this.pick(QUEUED));
-			if (this.ducked) this.duck(false);
 			return;
 		}
 		if (this.busy) this.interrupt(resumed ? "resumed" : "barge-in");
@@ -704,7 +690,6 @@ export class VoiceEngine {
 
 	/** "Are you still there?": still on it while the agent works, "I'm here" otherwise; the voice keeps going. */
 	private checkIn() {
-		if (this.ducked) this.duck(false);
 		if (this.outstanding.size) return; // it's talking: that answers it
 		const cur = this.current;
 		if (cur && !cur.done && cur.say) cur.say(this.pick(STILL));

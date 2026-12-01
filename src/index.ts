@@ -1,4 +1,4 @@
-// ToolBelt Agent: a floating plugin that talks to an ACP agent (Claude Code, Codex, Gemini CLI or
+// ToolBelt Assistant (this repo: toolbelt-agent): a floating plugin that talks to an ACP agent (Claude Code, Codex, Gemini CLI or
 // another) about the person's tools, through ToolBelt's own MCP server.
 import { rmSync } from "node:fs";
 import { join } from "node:path";

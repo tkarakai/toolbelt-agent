@@ -1,6 +1,7 @@
-# Toolbelt Agent
+# Toolbelt Assistant
 
-Ask an AI agent about your tools from inside [Toolbelt](https://github.com/tkarakai/toolbelt): a
+The Assistant plugin (id `agent`; this repository keeps the name `toolbelt-agent`). Ask an AI
+assistant about your tools from inside [Toolbelt](https://github.com/tkarakai/toolbelt): a
 floating ask bar that grows into a chat over whatever screen you're on. The agent reads your
 Toolbelt screens through Toolbelt's own MCP server and, when you allow it, shows you what it found
 and acts in the plugins you let agents act on.
@@ -17,7 +18,7 @@ behind it, so you keep working while you talk to the agent.
    0.11.0).
 2. Turn on **Settings → Agents → Let agents use ToolBelt**, and choose there which plugins agents
    may read and which they may act on.
-3. Press **⌘K** (or click **Agent** at the bottom of the sidebar). The first time, the window opens
+3. Press **⌘K** (or click **Assistant** at the bottom of the sidebar). The first time, the window opens
    on its list of agents: pick one and **Use** it:
 
    | Agent | Install its ACP mode | Log in |

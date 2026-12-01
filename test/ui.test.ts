@@ -31,7 +31,7 @@ const card = (t: ReturnType<typeof view>) => t.children.find((c) => c.type === "
 
 test("first run lists every agent, with no way back to a chat yet", () => {
 	const t = view({ settings: DEFAULTS });
-	expect(t).toMatchObject({ mode: "panel", subtitle: "Agent settings", actions: [] });
+	expect(t).toMatchObject({ mode: "panel", subtitle: "Assistant settings", actions: [] });
 	const items = list(t).items;
 	expect(items.map((i) => i.title)).toEqual(["Model API", "Claude Code", "Codex", "Gemini CLI", "Add an ACP agent…"]);
 	// The Model API agent needs a model before it can be used.

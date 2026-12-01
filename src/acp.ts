@@ -168,7 +168,7 @@ export class AcpClient {
 					.then((outcome) => this.send({ jsonrpc: "2.0", id: message.id, result: { outcome } }))
 					.catch(() => this.send({ jsonrpc: "2.0", id: message.id, result: { outcome: { outcome: "cancelled" } } }));
 			} else {
-				this.send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `ToolBelt Agent doesn't offer ${message.method}` } });
+				this.send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `ToolBelt Assistant doesn't offer ${message.method}` } });
 			}
 			return;
 		}

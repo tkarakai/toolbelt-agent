@@ -41,7 +41,7 @@ test("the first question starts the agent with ToolBelt's MCP server only, isola
 	expect(spawned()!.command).toEqual(["/bin/claude-agent-acp"]);
 	// Only what agents need from ToolBelt's environment; no stray secrets.
 	expect(spawned()!.env).toEqual({ HOME: "/Users/me", TERM: "dumb", PATH: "/usr/bin:/bin" });
-	expect(agent.newSession.mcpServers).toEqual([{ name: "toolbelt", command: "/bun", args: ["/app/cli.js", "--socket", socket, "mcp", "--client", "Agent · Claude Code"], env: [] }]);
+	expect(agent.newSession.mcpServers).toEqual([{ name: "toolbelt", command: "/bun", args: ["/app/cli.js", "--socket", socket, "mcp", "--client", "Assistant · Claude Code"], env: [] }]);
 	expect(agent.newSession._meta).toEqual(CLAUDE_ISOLATION);
 	expect(agent.newSession.cwd).toBe(join(root, "workspace"));
 	expect(prompts[0]).toEqual([{ type: "text", text: PREAMBLE }, { type: "text", text: `${SENT}\n\nWhat's overdue?` }]);

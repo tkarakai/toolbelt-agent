@@ -12,7 +12,7 @@ import { IDLE_SUMMARY_SHARE } from "./model-api/context";
 export type Status = "idle" | "starting" | "working";
 export type Problem = { text: string; install?: string; settings?: boolean };
 
-export const CLIENT = { name: "toolbelt-agent", title: "ToolBelt Agent", version: "0.5.0" };
+export const CLIENT = { name: "toolbelt-agent", title: "ToolBelt Assistant", version: "0.5.0" };
 
 /**
  * What the agent is told before the person's first question. It agrees with ToolBelt's own MCP
@@ -335,7 +335,7 @@ export class AgentSession {
 			client.close();
 			return null;
 		}
-		if (hello.protocolVersion !== 1) throw new Error(`${agent.name} speaks ACP ${hello.protocolVersion}; ToolBelt Agent speaks ACP 1.`);
+		if (hello.protocolVersion !== 1) throw new Error(`${agent.name} speaks ACP ${hello.protocolVersion}; ToolBelt Assistant speaks ACP 1.`);
 		const meta = agent.id === "claude" ? CLAUDE_ISOLATION : undefined;
 		const key = this.o.agentKey?.() ?? null;
 		// The same agent can reopen its own session when it offers that; others get a recap.
@@ -406,7 +406,7 @@ export class AgentSession {
 			this.problem = { text: "Agents can't reach ToolBelt yet: turn on Settings → Agents → “Let agents use ToolBelt”." };
 			throw new Error(this.problem.text);
 		}
-		return { name: "toolbelt", command: command[0], args: [...command.slice(1), "mcp", "--client", `Agent · ${agentName}`], env: [] };
+		return { name: "toolbelt", command: command[0], args: [...command.slice(1), "mcp", "--client", `Assistant · ${agentName}`], env: [] };
 	}
 
 	/** Only ToolBelt's own tools may run; ToolBelt then applies its own access levels and grants. */

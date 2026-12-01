@@ -91,15 +91,15 @@ describe("the voice engine", () => {
 		h.engine.close();
 	});
 
-	test("talking over the answer ducks it, then stops it; the chat learns what was heard", async () => {
+	test("talking over the answer stops it, without lowering it first; the chat learns what was heard", async () => {
 		const h = harness({ said: ["What's overdue in Houses?", "Just the roofer one, when was it added?"] });
 		await h.feed(concat(loud(1), quiet(0.5)));
 		h.engine.played("t1.1", "played");
 		h.advance(2000); // well after the reply became audible
 		await h.feed(loud(0.3));
-		expect(h.out.some((m) => m.type === "duck" && m.on)).toBe(true);
 		await h.feed(loud(0.5));
 		expect(types(h.out)).not.toContain("flush"); // could still be a "yeah"
+		expect(types(h.out) as string[]).not.toContain("duck"); // its voice stays as loud
 		await h.feed(loud(0.5));
 		expect(types(h.out)).toContain("flush");
 		expect(h.out.find((m) => m.type === "cut")).toMatchObject({ turn: 1, spoken: "Three tasks are overdue." });
@@ -108,17 +108,16 @@ describe("the voice engine", () => {
 		h.engine.close();
 	});
 
-	test("a “yeah” over the voice lowers it, then lets it go on", async () => {
+	test("a “yeah” over the voice lets it go on, at full volume", async () => {
 		const h = harness({ said: ["What's overdue in Houses?", "Yeah."] });
 		await h.feed(concat(loud(1), quiet(0.5)));
 		h.engine.played("t1.1", "played");
 		h.advance(2000);
 		await h.feed(concat(loud(0.7), quiet(0.5)));
-		expect(h.out.some((m) => m.type === "duck" && m.on)).toBe(true);
 		expect(types(h.out)).not.toContain("flush");
 		expect(types(h.out)).not.toContain("cut");
+		expect(types(h.out) as string[]).not.toContain("duck");
 		expect(states(h.out).at(-1)).toBe("speaking");
-		expect(h.out.filter((m) => m.type === "duck").at(-1)).toMatchObject({ on: false });
 		expect(h.asked).toHaveLength(1);
 		h.engine.close();
 	});

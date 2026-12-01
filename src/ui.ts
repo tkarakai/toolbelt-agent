@@ -431,12 +431,12 @@ function agentsView(s: ViewState): Node {
 	items.push({ id: "add", title: "Add an ACP agent…", icon: "plus", subtitle: "Any agent that speaks ACP" });
 	const v = s.settings.voice;
 	const voice: Node[] = s.voice
-		? [{ type: "list", id: "voice", items: [{ id: "voice", title: "Voice", icon: "mic", subtitle: v.on ? `On · ⌘⇧K starts talking${v.onlyMe ? " · only answers you" : ""}` : "Off · talk to the agent instead of typing", ...(v.on ? { dot: { color: "success" as const, label: "On" } } : {}) }], open: { id: "voice-settings", label: "Set up" } }]
+		? [{ type: "list", id: "voice", items: [{ id: "voice", title: "Voice", icon: "mic", subtitle: v.on ? `On · ⌘⇧K starts talking${v.onlyMe ? " · only answers you" : ""}` : "Off · talk to the assistant instead of typing", ...(v.on ? { dot: { color: "success" as const, label: "On" } } : {}) }], open: { id: "voice-settings", label: "Set up" } }]
 		: [];
 	return {
 		type: "floating",
 		mode: "panel",
-		subtitle: "Agent settings",
+		subtitle: "Assistant settings",
 		actions: first ? [] : [ACTIONS.done],
 		children: [
 			{ type: "text", tone: "muted", text: first ? "Choose the agent you talk to: Model API for a model of your choice (on this Mac or hosted), or an agent you use already, with your own login." : "Each agent keeps its own setup, so you can switch back any time. ToolBelt switches once the new one starts." },
@@ -681,7 +681,7 @@ function voiceView(s: ViewState, v: VoiceView): Node {
 			type: "form",
 			id: "voice",
 			fields: [
-				{ type: "switch", id: "on", label: "Talk to the agent", value: vs.on, description: "Adds a microphone beside the box; ⌘⇧K starts talking. Speech runs on your Model API server, like the model." },
+				{ type: "switch", id: "on", label: "Talk to the assistant", value: vs.on, description: "Adds a microphone beside the box; ⌘⇧K starts talking. Speech runs on your Model API server, like the model." },
 				{ type: "select", id: "stt", label: "Speech-to-text", value: vs.stt, options: choices(list.stt, vs.stt, "Best available (Parakeet)") },
 				{ type: "select", id: "tts", label: "Voice model", value: vs.tts, options: choices(list.tts, vs.tts, "Best available (Kokoro)") },
 				{
@@ -714,8 +714,8 @@ function voiceView(s: ViewState, v: VoiceView): Node {
 		type: "card",
 		id: "only-me",
 		title: "Only answer me",
-		description: v.hasVoiceprint ? "A voiceprint of your voice (512 numbers, no audio) is on this Mac. Other voices, and its own echo, get no answer; anyone can still say “stop”." : "Record three sentences so the agent answers only your voice, not other people or the TV.",
-		actions: [{ id: "voice-enroll", label: v.hasVoiceprint ? "Record again" : "Record my voice", icon: "mic" }, ...(v.hasVoiceprint ? [{ id: "voice-forget", label: "Forget", icon: "trash", tone: "destructive" as const, confirm: "Delete your voiceprint? The agent answers any voice again." }] : [])],
+		description: v.hasVoiceprint ? "A voiceprint of your voice (512 numbers, no audio) is on this Mac. Other voices, and its own echo, get no answer; anyone can still say “stop”." : "Record three sentences so the assistant answers only your voice, not other people or the TV.",
+		actions: [{ id: "voice-enroll", label: v.hasVoiceprint ? "Record again" : "Record my voice", icon: "mic" }, ...(v.hasVoiceprint ? [{ id: "voice-forget", label: "Forget", icon: "trash", tone: "destructive" as const, confirm: "Delete your voiceprint? The assistant answers any voice again." }] : [])],
 		children: v.hasVoiceprint ? [{ type: "form", id: "voice-only", fields: [{ type: "switch", id: "onlyMe", label: "Only answer my voice", value: vs.onlyMe }] }] : [],
 	});
 	return { type: "floating", mode: "panel", subtitle: "Voice settings", actions: [ACTIONS.back, { id: "voice-models", label: "List the server's models again", icon: "refresh-cw" }], children };

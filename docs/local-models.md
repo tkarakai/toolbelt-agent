@@ -1,6 +1,6 @@
 # Local models
 
-How to run the Agent plugin on a model served from your own Mac, what each setup is good for,
+How to run the Assistant plugin on a model served from your own Mac, what each setup is good for,
 and what to expect. This is a living document: setups and inference servers are added as they
 are tried. Each section says whether it was measured or not yet tested.
 

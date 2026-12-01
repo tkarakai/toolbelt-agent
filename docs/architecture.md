@@ -1,6 +1,6 @@
-# Agent architecture
+# Assistant architecture
 
-The Agent plugin owns the chat, the ACP client and its settings. Toolbelt owns the floating
+The Assistant plugin (id `agent`, repository `toolbelt-agent`) owns the chat, the ACP client and its settings. Toolbelt owns the floating
 window (frame, moving, resizing, minimizing, the sidebar item and ⌘K), the rendering, the agent
 interface the agent talks to (MCP over Toolbelt's agent socket), its access levels, grants,
 approvals and audit log.
@@ -236,7 +236,7 @@ ignored (agents that log to stdout).
   process running and might record an empty session for a gain of a fraction of a second.
 - The first question starts the agent in `<data>/workspace` (an empty folder) and opens a session
   whose only MCP server is Toolbelt's: `TOOLBELT_AGENT_COMMAND` (the SDK's `agentCommand()`) plus
-  `mcp --client "Agent · <agent name>"`, so Toolbelt's grants and audit log name it. When the
+  `mcp --client "Assistant · <agent name>"`, so Toolbelt's grants and audit log name it. When the
   socket in that command doesn't exist, the chat says to turn on Settings → Agents instead.
 - For Claude Code the session's `_meta.claudeCode.options` (`CLAUDE_ISOLATION`) sets `tools: []`
   (no built-in tools), `settingSources: []` (none of the person's Claude settings, hooks or
@@ -330,7 +330,7 @@ microphone and the speaker on each screen; the plugin owns the conversation.
 
 - **The engine** (`src/voice/`) is detachable: it imports nothing of the chat, session or UI, takes
   16 kHz PCM16 and playback reports in, and talks back only through `EngineOut` messages (the strip's
-  state and words, audio clips to play, duck, flush, what was heard of a cut answer, an ignored
+  state and words, audio clips to play, flush, what was heard of a cut answer, an ignored
   turn, the end after quiet) and an `answer(text)` stream it's given. Moving it into a separate
   plugin or process means carrying those messages over stdio. Its parts, from the voice lab:
   - `turn.ts`: Silero VAD and Smart Turn v3.2 (onnxruntime). At each 200 ms pause Smart Turn and
@@ -344,8 +344,8 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     the turn it continues); "stop" works for anyone.
   - `speech.ts`: speech-to-text (`/audio/transcriptions`) and streamed text-to-speech
     (`/audio/speech`, a WAV header then PCM) on the Model API server's address and key.
-  - `engine.ts`: replies run beside turn detection. Talking over the spoken answer ducks it, and
-    1.2 s of the person's voice stops it (`bargeInMs`, the full voiceprint bar); shorter speech is
+  - `engine.ts`: replies run beside turn detection. Talking over the spoken answer leaves it at
+    full volume until 1.2 s of the person's voice stops it (`bargeInMs`, the full voiceprint bar); shorter speech is
     decided once heard, so "yeah" lets the answer go on and a request stops it. "Yeah" or "sure"
     counts as answering only a question the person has heard play (`lastHeard`). While the agent works silently
     nothing is stopped until the turn is heard: a check-in gets "Still on it." (`STILL`) and the work

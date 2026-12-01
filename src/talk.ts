@@ -256,9 +256,6 @@ export class Talk {
 			case "play":
 				ctx.voice.play(session, m.clip, m.pcm, { rate: m.rate, last: m.last });
 				break;
-			case "duck":
-				ctx.voice.duck(session, m.on);
-				break;
 			case "flush":
 				ctx.voice.flush(session);
 				break;
@@ -410,7 +407,7 @@ export class Talk {
 			l.speaker.saveVoiceprint(this.o.dir, vp);
 			this.live?.engine?.setVoiceprint(Float32Array.from(vp.vector));
 			this.o.saveVoice({ ...this.o.settings(), onlyMe: true });
-			ctx.toast(vp.selfSimilarity < 0.6 ? "Your voice is saved, but the three sentences sounded quite different. Record again somewhere quieter if it misses you." : "Your voice is saved. The agent answers only you now.", vp.selfSimilarity < 0.6 ? "default" : "success");
+			ctx.toast(vp.selfSimilarity < 0.6 ? "Your voice is saved, but the three sentences sounded quite different. Record again somewhere quieter if it misses you." : "Your voice is saved. The assistant answers only you now.", vp.selfSimilarity < 0.6 ? "default" : "success");
 		} catch (err) {
 			ctx.toast(`Couldn't save your voice: ${(err as Error).message}`, "error");
 		}

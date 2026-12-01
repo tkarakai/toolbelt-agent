@@ -124,7 +124,7 @@ describe("every page renders with declared ids, and events answer", () => {
 
 	test("the agents list and each kind of agent page", async () => {
 		expect(await host.event("floating", "settings")).toMatchObject({ handled: true });
-		expect(tree().subtitle).toBe("Agent settings");
+		expect(tree().subtitle).toBe("Assistant settings");
 		expect(await host.event("floating", "field", { form: "conversations", field: "recent", value: true })).toMatchObject({ handled: true });
 		for (const item of ["custom:1", "claude", "codex", "model-api", "add"]) {
 			expect(await host.event("floating", "open-agent", { list: "agents", item })).toMatchObject({ handled: true });
