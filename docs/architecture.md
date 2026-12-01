@@ -11,7 +11,8 @@ Toolbelt launches the bundled `index.js` with Bun. The plugin uses the public `@
 package over JSON lines on stdin/stdout; stderr is diagnostic output (agent stderr is relayed to it
 prefixed `[agent]`). The manifest declares protocol 3 (ToolBelt 0.10.0, SDK 0.8.0), `floating`
 (shortcut K), no screens, capabilities `ui.floating`, `ui.collapsible-cards` and `secrets`
-(required) and `ui.voice` (optional: ToolBelt 0.11.0), platform `darwin-arm64` (voice ships
+(required), and `ui.voice`, `ui.conversation-more`, `ui.floating-meter` and
+`ui.conversation-steps` (optional: ToolBelt 0.13.0), platform `darwin-arm64` (voice ships
 onnxruntime's native binding), and `agent.access: "none"`: agents never read the chat itself.
 
 `src/index.ts` exports the plugin `definition` and runs it when it's the entry (`import.meta.main`),
