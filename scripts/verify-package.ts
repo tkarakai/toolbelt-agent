@@ -11,7 +11,7 @@ import { parsePackageManifest } from "@toolbelt/sdk/package";
 import { validateTree } from "@toolbelt/sdk/validation";
 
 const version = JSON.parse(await Bun.file("toolbelt.json").text()).version;
-const archive = `artifacts/toolbelt-agent-${version}-portable.tar.gz`;
+const archive = `artifacts/toolbelt-agent-${version}-darwin-arm64.tar.gz`;
 const root = mkdtempSync(join(tmpdir(), "agent-package-"));
 try {
 	const pkg = join(root, "package");
@@ -56,7 +56,7 @@ try {
 				if (msg.surface !== "floating" || msg.tree.type !== "floating") throw Error("Expected a floating tree");
 				const event = (name: string, payload: unknown = {}) => send({ type: "event", id: `verify-${++events}`, surface: "floating", instance: "person", name, payload, origin: "person" });
 				if (step === "settings") {
-					if (msg.tree.subtitle !== "Agent settings") throw Error("First run should list the agents");
+					if (msg.tree.subtitle !== "Assistant settings") throw Error("First run should list the agents");
 					step = "add";
 					event("open-agent", { list: "agents", item: "add" });
 				} else if (step === "add" && msg.tree.subtitle === "Custom agent settings") {
@@ -85,17 +85,38 @@ try {
 	if (saved.active !== "custom:1" || saved.custom[0]?.name !== "Fake" || !saved.tested["custom:1"]?.ok) throw Error("The agent switched to was not saved");
 	const savedChats = JSON.parse(readFileSync(join(data, "threads", "index.json"), "utf8"));
 	if (savedChats.length !== 1 || savedChats[0].title !== "Say hello" || savedChats[0].count !== 2) throw Error("The chat was not saved");
-	// The bundled Model API agent starts on its own (no node_modules), answers ACP, and reports a
+	// The bundled Direct agent starts on its own (no node_modules), answers ACP, and reports a
 	// settings problem for the session instead of failing to start.
 	const agent = Bun.spawn([process.execPath, join(pkg, "model-api.js")], { cwd: root, env: { PATH: "/usr/bin:/bin", HOME: root, TOOLBELT_MODEL_API_PRESET: "omlx" }, stdin: "pipe", stdout: "pipe", stderr: "inherit", timeout: 15000 });
 	agent.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } }) + "\n");
 	agent.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: root, mcpServers: [{ name: "toolbelt", command: "/nonexistent", args: [], env: [] }] } }) + "\n");
 	agent.stdin.end();
 	const replies = (await new Response(agent.stdout).text()).trim().split("\n").map((l) => JSON.parse(l));
-	if (replies[0]?.result?.agentInfo?.name !== "toolbelt-model-api" || replies[0].result.agentInfo.version !== version) throw Error("The Model API agent didn't introduce itself");
-	if (!/No model/.test(replies[1]?.error?.message ?? "")) throw Error("The Model API agent didn't report its missing model");
-	if ((await agent.exited) !== 0) throw Error("The Model API agent didn't exit cleanly");
-	console.log("Clean package: the first-run agents list, adding and switching to an agent, the ask bar, a saved chat, the Model API agent, prepare and shutdown pass.");
+	if (replies[0]?.result?.agentInfo?.name !== "toolbelt-model-api" || replies[0].result.agentInfo.version !== version) throw Error("The Direct agent didn't introduce itself");
+	if (!/No model/.test(replies[1]?.error?.message ?? "")) throw Error("The Direct agent didn't report its missing model");
+	if ((await agent.exited) !== 0) throw Error("The Direct agent didn't exit cleanly");
+	// Voice loads from the payload alone: onnxruntime's native binding, and each model runs.
+	const voice = join(pkg, "payload", "voice");
+	const probe = join(root, "voice-probe.cjs");
+	writeFileSync(
+		probe,
+		`const ort = require(${JSON.stringify(join(voice, "onnxruntime-node"))});
+(async () => {
+	for (const f of require("fs").readdirSync(${JSON.stringify(join(voice, "models"))})) {
+		const s = await ort.InferenceSession.create(${JSON.stringify(join(voice, "models"))} + "/" + f);
+		if (!s.inputNames.length) throw new Error(f + " has no inputs");
+	}
+	console.log("voice ok");
+})().catch((e) => { console.error(e); process.exit(1); });`,
+	);
+	// The native binding runs only on its target (CI's Linux checks the files are there; the release's
+	// verify job runs on Apple silicon).
+	if (process.platform === "darwin" && process.arch === "arm64") {
+		const voiceRun = Bun.spawn([process.execPath, probe], { cwd: root, env: { PATH: "/usr/bin:/bin", HOME: root }, stdout: "pipe", stderr: "inherit", timeout: 30000 });
+		if ((await new Response(voiceRun.stdout).text()).trim() !== "voice ok" || (await voiceRun.exited) !== 0) throw Error("Voice didn't load from the package's payload");
+	} else for (const f of ["onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node", "onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.dylib", "onnxruntime-node/node_modules/onnxruntime-common/package.json", "models/silero_vad.onnx", "models/smart-turn-v3.2-cpu.onnx", "models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", "licenses/onnxruntime.txt"])
+		if (!(await Bun.file(join(voice, f)).exists())) throw Error(`The package's voice payload lacks ${f}`);
+	console.log("Clean package: the first-run agents list, adding and switching to an agent, the ask bar, a saved chat, the Direct agent, voice's runtime and models, prepare and shutdown pass.");
 } finally {
 	rmSync(root, { recursive: true, force: true });
 }

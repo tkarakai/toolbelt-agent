@@ -29,7 +29,7 @@ export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: n
 			seen.push({ path: url.pathname, body, headers: Object.fromEntries(req.headers) });
 			if (o.delayMs && req.method === "POST") await Bun.sleep(o.delayMs);
 			if (o.fail) return new Response(JSON.stringify({ error: { message: "nope" } }), { status: o.fail, headers: { "content-type": "application/json" } });
-			if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "small", context_length: 65536 }, { id: "big" }] });
+			if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "small", context_length: 65536 }, { id: "big" }, { id: "mlx-community/tiny-4bit", max_model_len: 8192 }] });
 			const stream = (text: string) => new Response(text, { headers: { "content-type": "text/event-stream" } });
 			const done = o.noTools || hasToolResult(body);
 			if (url.pathname.endsWith("/chat/completions")) {

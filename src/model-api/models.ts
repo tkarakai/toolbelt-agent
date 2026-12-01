@@ -74,7 +74,7 @@ export function serverFetch(c: Config, inner: typeof fetch = fetch): typeof fetc
 	const origin = new URL(c.url).origin;
 	const wrapped = async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(input instanceof Request ? input.url : String(input));
-		if (url.origin !== origin) throw new Error(`The Model API agent only talks to ${origin}, not ${url.origin}.`);
+		if (url.origin !== origin) throw new Error(`The Direct agent only talks to ${origin}, not ${url.origin}.`);
 		if (Object.keys(c.extra).length && typeof init?.body === "string") {
 			try {
 				const body = JSON.parse(init.body);

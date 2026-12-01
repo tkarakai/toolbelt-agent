@@ -75,6 +75,7 @@ export async function modelApiEnvironment(m: ModelApiSettings, secret: SecretRea
 		[ENV.maxSteps, m.maxSteps],
 		[ENV.instructions, m.instructions],
 		[ENV.extra, m.extra],
+		[ENV.summaryModel, m.summaryModel],
 	];
 	for (const [name, value] of optional) if (value.trim()) env[name] = value.trim();
 	if (key) env[ENV.key] = key;

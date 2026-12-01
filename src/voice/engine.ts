@@ -1,0 +1,730 @@
+// One spoken conversation: microphone audio in (16 kHz), turn detection, speech-to-text, the voice
+// check, and the answer spoken back sentence by sentence. Detachable: it imports nothing of the
+// plugin's chat, session or UI, and talks only through `EngineOut` messages and the `answer`
+// stream it's given, so it could run in a process of its own (a separate voice plugin).
+//
+// How it behaves (tuned in the voice lab, E02, E11, E13):
+// - Listening never stops: replies run beside turn detection, so it notices you at once.
+// - Talking over it stops it once you've spoken bargeInMs (or said a request, once transcribed),
+//   while an "mm-hmm", a cough or someone else's voice lets it go on at full volume. (It used to
+//   duck the voice meanwhile; every sound did that, its own echo too, and hid what it said.)
+// - Picking up again before its reply could be heard ("…property tax please. What" + "is it
+//   about?") drops the first reply: both parts are answered as one.
+// - Fillers, backchannels, lone words and cut-off fragments get no answer; "stop" just stops.
+// - With a voiceprint, turns that don't sound like you get no answer ("stop" works for anyone).
+// - After `idleCloseMs` of quiet the conversation ends itself.
+import type { VoiceState } from "@toolbelt/sdk";
+import { concat, resample } from "./audio.ts";
+import { cosine, type SpeakerEncoder, trimSilence } from "./speaker.ts";
+import { echoes, heardAs, PhraseSplitter, speakable, type Heard } from "./text.ts";
+import { type PauseRecord, type SileroVad, type SmartTurn, TurnDetector } from "./turn.ts";
+
+export type EngineConfig = {
+	/** Don't answer fillers, backchannels, lone words, fragments (heardAs). */
+	ignoreNoise: boolean;
+	/** Only answer turns that match the voiceprint. */
+	onlyMe: boolean;
+	speakerThreshold: number;
+	/** Joining a turn you continue within this long after it was judged finished. 0: off. */
+	resumeMs: number;
+	/** End the conversation after this much quiet. 0: never. */
+	idleCloseMs: number;
+	/** Silence before Smart Turn is asked. */
+	stopMs: number;
+	maxSilenceMs: number;
+	/** The longest wait, when it's clearly mid-sentence. */
+	longWaitMs: number;
+	/** The wait when Smart Turn hesitates but the words are a whole sentence. */
+	shortWaitMs: number;
+	/**
+	 * Say a short "One sec." (`ACKS`) when the agent's work will take a while and it hasn't said
+	 * anything: as its second tool call starts, or after `ackAfterMs`. A single action is usually
+	 * answered within about 4 s, so it gets no filler.
+	 */
+	ack: boolean;
+	/** Quiet while the agent works before it says it's still on it, then between reminders. */
+	ackAfterMs: number;
+	stillFirstMs: number;
+	stillAgainMs: number;
+	/**
+	 * Talking over the voice stops it once you've spoken this long. Shorter speech ("yeah", "okay")
+	 * leaves it playing until it's heard: a request then stops it, an acknowledgement lets it go on.
+	 */
+	bargeInMs: number;
+};
+
+export const ENGINE_DEFAULTS: EngineConfig = {
+	ignoreNoise: true,
+	onlyMe: false,
+	speakerThreshold: 0.5,
+	resumeMs: 2500,
+	idleCloseMs: 30_000,
+	stopMs: 200,
+	maxSilenceMs: 2500,
+	longWaitMs: 4500,
+	shortWaitMs: 600,
+	ack: true,
+	ackAfterMs: 5000,
+	stillFirstMs: 15_000,
+	stillAgainMs: 30_000,
+	bargeInMs: 1200,
+};
+
+/** What the answer stream says: text to speak as it's written, a tool starting, or an approval being waited for. */
+export type AnswerEvent = { kind: "text"; text: string } | { kind: "tool"; plugin?: string } | { kind: "waiting"; on: boolean } | { kind: "catching-up"; on: boolean };
+/** Answers a turn; aborting `signal` stops it. `continues`: this text joins the last turn's (whose answer was dropped). */
+export type Answerer = (text: string, o: { signal: AbortSignal; continues: boolean }) => AsyncIterable<AnswerEvent>;
+
+/** Speech on the model server (src/voice/speech.ts bound to the person's settings). */
+export type Speech = {
+	transcribe(audio16k: Float32Array): Promise<{ text: string; ms: number }>;
+	speak(text: string, o: { signal: AbortSignal; onAudio: (chunk: Float32Array, rate: number) => void }): Promise<void>;
+};
+
+/** One turn, for diagnostics: timings and outcomes, never the words or the audio. */
+export type TurnSummary = {
+	id: number;
+	endReason: string;
+	speechSeconds: number;
+	silenceMs?: number;
+	sttReused: boolean;
+	sttMs: number;
+	heard: Heard["kind"] | "not-me" | "echo";
+	speaker?: { score: number; threshold: number };
+	continues?: number;
+	firstPhraseMs: number | null;
+	firstAudioMs: number | null;
+	interrupted: boolean;
+	endedBy?: string;
+};
+
+export type EngineOut =
+	/** What the strip shows: the state, the words heard so far in the person's turn, and a hint. */
+	| { type: "state"; state: VoiceState; words?: string; hint?: string; hearing?: true }
+	/** A turn got no answer (`turn`, so "That was me" can answer it when it was the voice check). */
+	| { type: "ignored"; turn: number; reason: "not-me" | "noise"; text: string }
+	/** The person's turn, as it goes to the agent; `continues`: it replaces the last turn (joined). */
+	| { type: "heard"; turn: number; text: string; continues?: number }
+	/** Audio to play: a clip is one phrase, in chunks; `last` on its final one. */
+	| { type: "play"; clip: string; pcm: Int16Array; rate: number; last: boolean }
+	| { type: "flush" }
+	/** What the person heard of an answer that was cut short (to mark the chat). */
+	| { type: "cut"; turn: number; spoken: string }
+	/** The conversation ended itself after quiet. */
+	| { type: "end"; reason: "quiet" }
+	| { type: "turn"; summary: TurnSummary }
+	| { type: "error"; text: string };
+
+export type EngineDeps = {
+	vad: Pick<SileroVad, "frame" | "reset">;
+	smart: Pick<SmartTurn, "predict">;
+	speech: Speech;
+	answer: Answerer;
+	out: (m: EngineOut) => void;
+	config?: Partial<EngineConfig>;
+	speaker?: { encoder: Pick<SpeakerEncoder, "embed">; voiceprint: Float32Array | null };
+	/** Plugin ids → names ("ontrack" → "OnTrack"): a lone name is a request. */
+	names?: Record<string, string>;
+	/** Clock (tests). */
+	now?: () => number;
+};
+
+type Live = {
+	id: number;
+	text: string;
+	abort: AbortController;
+	/** Audio-clock time the turn was judged over. */
+	endClock: number;
+	audio: Float32Array;
+	done: boolean;
+	/** When its reply first went out to be played. */
+	audibleAt?: number;
+	/** Phrases sent to be played, by clip, and which the device finished (`local`: the voice's own, not the answer). */
+	phrases: Map<string, { text: string; played: boolean; local: boolean }>;
+	/** The agent started acting (a tool call, an approval): a new request waits for it instead of cancelling it. */
+	acting: boolean;
+	/** Says something of the voice's own in this reply's turn (between its phrases). */
+	say?: (text: string) => void;
+	continues?: number;
+	summary: TurnSummary;
+};
+
+const RATE = 16000;
+/** A refused turn this recent is answered when the person asks "are you there?". */
+const REFUSED_RECENT_MS = 20_000;
+/** Speech that ends this soon after the voice last played can still be its echo. */
+const ECHO_MS = 2500;
+const OUT_RATE = 24000;
+
+/** What it says when the agent starts working before it has said anything. */
+export const ACKS = ["One sec.", "Give me a sec.", "Let me check.", "On it.", "Just a moment.", "Hang on.", "Let me look.", "One moment.", "Sure, one sec.", "Let me see.", "Bear with me.", "Okay, checking.", "Coming right up.", "Let me find out."];
+/** While the agent is still working, after a quiet stretch (and when asked "are you still there?"). */
+export const STILL = ["Still on it.", "Still working on it.", "Almost there.", "Hang on, still working.", "Bear with me, nearly done.", "Still going.", "Just a little longer."];
+/** When ToolBelt waits for the person to allow something on a screen. */
+export const WAITING = ["I need your OK on the screen.", "Tap Allow on the screen when you're ready.", "Waiting for your OK on the screen.", "Could you allow that on the screen?"];
+/** When the agent has to summarize the conversation before it can answer (it takes a while). */
+export const CATCHING_UP = ["Give me a moment, I'm catching up on our conversation.", "One moment, I'm going over our conversation so far.", "Bear with me, I'm tidying up my notes on this chat.", "Just a moment, I'm catching up on what we've covered."];
+/** "Are you there?" while nothing is going on. */
+export const HERE = ["I'm here.", "Yes, I'm listening.", "I'm here, go ahead.", "Still here."];
+/** Before the conversation ends itself after quiet. */
+export const BYE = "I'll stop listening for now.";
+/** A request while the agent is in the middle of acting: it's done next. */
+export const QUEUED = ["Okay, right after this.", "Got it, I'll do that next.", "Sure, after this one.", "Noted, that's next."];
+
+
+export class VoiceEngine {
+	config: EngineConfig;
+	private readonly detector: TurnDetector;
+	private chain: Promise<unknown> = Promise.resolve();
+	private current: Live | null = null;
+	private speaking = false;
+	/** Clips sent and not reported played or stopped yet. */
+	private outstanding = new Set<string>();
+	/** Speech while the voice speaks or the agent works: `checked` once it was long enough to stop the voice. */
+	private tentative: { startClock: number; checked?: boolean } | null = null;
+	private speechStartAt = 0;
+	private turnId = 0;
+	private closed = false;
+	private lastActivity: number;
+	private idleTimer: ReturnType<typeof setInterval>;
+	private lastAnswer = "";
+	private words: string | undefined;
+	private holding = false;
+	private waiting = false;
+	private catchingUp = false;
+	private shown = "";
+	/** Turns the voice check refused, for "That was me". */
+	private refused = new Map<number, { text: string; audio: Float32Array; endClock: number; at: number }>();
+	/** When a clip last finished playing (an echo of it can still arrive). */
+	private lastPlayedAt = -Infinity;
+	/** Words the voice said lately (its answer and its own phrases), to tell its echo from the person. */
+	private said: { text: string; at: number }[] = [];
+	/** Saying goodbye before ending after quiet: it ends once this clip has played. */
+	private byeClip: string | null = null;
+	/** A request made while the agent was acting: asked once it's done. */
+	private queued: { id: number; text: string; audio: Float32Array; endClock: number; base: Omit<TurnSummary, "id" | "heard" | "firstPhraseMs" | "firstAudioMs" | "interrupted">; speaker: { score: number; threshold: number } | null } | null = null;
+	private local: { n: number; abort: AbortController | null } = { n: 0, abort: null };
+	private lastPicked = new Map<readonly string[], string>();
+
+	constructor(private readonly d: EngineDeps) {
+		this.config = { ...ENGINE_DEFAULTS, ...d.config };
+		this.detector = new TurnDetector(d.vad, d.smart);
+		this.applyTurnOptions();
+		this.lastActivity = this.now();
+		this.idleTimer = setInterval(() => this.checkIdle(), 1000);
+		this.show();
+	}
+
+	private now() {
+		return this.d.now?.() ?? Date.now();
+	}
+
+	/** One of `list`, never the one picked last from it. */
+	pick(list: readonly string[]): string {
+		const last = this.lastPicked.get(list);
+		const choices = list.length > 1 ? list.filter((x) => x !== last) : list;
+		const p = choices[Math.floor(Math.random() * choices.length)]!;
+		this.lastPicked.set(list, p);
+		return p;
+	}
+
+	update(config: Partial<EngineConfig>) {
+		this.config = { ...this.config, ...config };
+		this.applyTurnOptions();
+	}
+
+	setVoiceprint(v: Float32Array | null) {
+		if (this.d.speaker) this.d.speaker.voiceprint = v;
+	}
+
+	private applyTurnOptions() {
+		const o = this.detector.o;
+		o.stopMs = this.config.stopMs;
+		o.maxSilenceMs = this.config.maxSilenceMs;
+		o.adaptive = true;
+		o.longWaitMs = this.config.longWaitMs;
+		o.shortWaitMs = this.config.shortWaitMs;
+		o.textCheck = (audio) => this.d.speech.transcribe(audio);
+	}
+
+	/** Something is in flight or still audible. */
+	private get busy() {
+		return (!!this.current && !this.current.done) || this.speaking || this.outstanding.size > 0;
+	}
+
+	/** Microphone audio (16 kHz mono PCM16), in capture order. */
+	push(pcm: Int16Array) {
+		const f = new Float32Array(pcm.length);
+		for (let i = 0; i < pcm.length; i++) f[i] = pcm[i]! / 32768;
+		this.pushFloat(f);
+	}
+
+	pushFloat(chunk: Float32Array) {
+		this.chain = this.chain.then(() => this.handleAudio(chunk)).catch((e) => this.d.out({ type: "error", text: String((e as Error)?.message ?? e) }));
+	}
+
+	/** The device finished a clip, or cut it short. */
+	played(clip: string, outcome: "played" | "stopped") {
+		this.outstanding.delete(clip);
+		const phrase = this.current?.phrases.get(clip);
+		if (phrase && outcome === "played") phrase.played = true;
+		this.lastPlayedAt = this.now();
+		if (clip === this.byeClip) {
+			this.byeClip = null;
+			if (!this.closed) this.d.out({ type: "end", reason: "quiet" });
+			return;
+		}
+		this.touch();
+		this.show();
+	}
+
+	/** "That was me": answer a turn the voice check refused. */
+	overrule(turn: number) {
+		const r = this.refused.get(turn);
+		if (!r || this.closed) return;
+		this.refused.delete(turn);
+		void this.accept(++this.turnId, r.text, r.audio, r.endClock, { endReason: "overruled", speechSeconds: r.audio.length / RATE, sttReused: true, sttMs: 0 }, null);
+	}
+
+	/** Speech while the voice plays (or just after) that is mostly its own words. */
+	private echo(text: string): boolean {
+		const now = this.now();
+		if (!this.outstanding.size && now - this.lastPlayedAt > ECHO_MS) return false;
+		this.said = this.said.filter((s) => now - s.at < 60_000);
+		const said = [...this.said.map((s) => s.text), ...[...(this.current?.phrases.values() ?? [])].map((p) => p.text)].join(" ");
+		return echoes(text, said);
+	}
+
+	/**
+	 * The voice's last words the person has heard: what has played of the current answer (once it
+	 * has started speaking), else the last answer. A "yeah" right after "Yes, I'm here." doesn't
+	 * answer the question still to come.
+	 */
+	private lastHeard(): string {
+		const said = [...(this.current?.phrases.values() ?? [])].filter((p) => !p.local);
+		return said.length ? said.filter((p) => p.played).map((p) => p.text).join(" ") : this.lastAnswer;
+	}
+
+	/** Stops the reply in flight and whatever is playing. */
+	interrupt(reason: string) {
+		const cur = this.current;
+		if (cur && (!cur.done || this.outstanding.size)) {
+			if (!cur.done) cur.abort.abort(reason);
+			cur.summary.interrupted = true;
+			cur.summary.endedBy ??= reason;
+			const spoken = [...cur.phrases.values()].filter((p) => p.played && !p.local).map((p) => p.text).join(" ");
+			this.d.out({ type: "cut", turn: cur.id, spoken });
+		}
+		this.local.abort?.abort();
+		if (reason === "stop" || reason === "closed") this.queued = null;
+		if (this.speaking || this.outstanding.size) this.d.out({ type: "flush" });
+		this.speaking = false;
+		this.outstanding.clear();
+		this.show();
+	}
+
+	close() {
+		if (this.closed) return;
+		this.interrupt("closed");
+		this.closed = true;
+		clearInterval(this.idleTimer);
+	}
+
+	private touch() {
+		this.byeClip = null;
+		this.lastActivity = this.now();
+	}
+
+	/**
+	 * The person muted the microphone, or unmuted it: no audio arrives meanwhile. A turn being heard
+	 * is dropped, and the muted time doesn't count towards ending a quiet conversation.
+	 */
+	mute(on: boolean) {
+		this.chain = this.chain.then(() => {
+			this.muted = on;
+			if (on) {
+				this.detector.reset();
+				this.tentative = null;
+				this.holding = false;
+				this.words = undefined;
+			}
+			this.touch();
+			this.show();
+		});
+	}
+	private muted = false;
+
+	private checkIdle() {
+		const ms = this.config.idleCloseMs;
+		if (!ms || this.closed || this.busy || this.detector.active || this.waiting || this.muted) return;
+		if (this.now() - this.lastActivity >= ms) {
+			this.lastActivity = Infinity; // once, until something happens again
+			void this.sayBye();
+		}
+	}
+
+	/** Says it stops listening, then ends once that has played (at once if it couldn't say it). */
+	private async sayBye() {
+		const clip = `l${++this.local.n}`;
+		this.byeClip = clip;
+		const started = await this.speakLocal(BYE, clip);
+		// Unless something happened meanwhile (the person spoke), it ends without the goodbye.
+		if (!started && this.byeClip === clip && !this.closed) {
+			this.byeClip = null;
+			this.d.out({ type: "end", reason: "quiet" });
+		}
+	}
+
+	/** Tells the strip what's happening, when that changed. */
+	private show() {
+		if (this.closed) return;
+		let state: VoiceState;
+		if (this.detector.active) state = this.holding ? "holding" : "listening";
+		else if (this.waiting) state = "waiting";
+		else if (this.outstanding.size) state = "speaking";
+		else if (this.busy) state = "thinking";
+		else state = "listening";
+		const hint = state === "waiting" ? "Tap Allow or Deny" : state === "thinking" && this.catchingUp ? "Catching up on the conversation…" : undefined;
+		const words = this.detector.active || this.holding ? this.words : undefined;
+		const next = { type: "state" as const, state, ...(words ? { words } : {}), ...(hint ? { hint } : {}), ...(this.detector.active ? { hearing: true as const } : {}) };
+		const key = JSON.stringify(next);
+		if (key === this.shown) return;
+		this.shown = key;
+		this.d.out(next);
+	}
+
+	private async handleAudio(chunk: Float32Array) {
+		if (this.closed) return;
+		for (const e of await this.detector.push(chunk)) {
+			if (e.kind === "speech-start") {
+				this.touch();
+				this.speechStartAt = this.now();
+				if (this.busy) {
+					this.tentative = { startClock: e.atMs };
+				} else this.tentative = null;
+				this.holding = false;
+			} else if (e.kind === "speech-confirmed") {
+				// Carrying on with the turn just ended stops its answer at once. Talking over the voice
+				// stops it after bargeInMs (below); talking while the agent works silently is decided once
+				// the turn is heard (a check-in, a request to queue, or one that replaces it).
+				if (this.tentative && this.resumes(this.tentative.startClock, this.speechStartAt) && (await this.soundsLikeMe(this.detector.currentAudio()))) this.interrupt("resumed");
+			} else if (e.kind === "speech-cancel") {
+				this.tentative = null;
+			} else if (e.kind === "pause") {
+				if (e.words?.text) this.words = e.words.text;
+				this.holding = e.waitMs >= 1500;
+			} else if (e.kind === "turn-end") {
+				const t = this.tentative;
+				this.tentative = null;
+				this.holding = false;
+				this.words = undefined;
+				void this.respond(e.audio, {
+					endReason: e.reason,
+					silenceMs: e.silenceMs,
+					endClock: e.atMs,
+					startClock: t?.startClock ?? e.atMs - e.speechMs - e.silenceMs,
+					transcript: e.transcript,
+					pauses: e.pauses,
+					startAt: this.speechStartAt,
+				});
+			}
+		}
+		// Long enough over the voice to be more than "yeah": it stops.
+		if (this.tentative && this.outstanding.size > 0 && this.current?.audibleAt !== undefined && this.detector.voicedMs >= this.config.bargeInMs && !this.tentative.checked) {
+			this.tentative.checked = true;
+			if (await this.soundsLikeMe(this.detector.currentAudio())) this.interrupt("barge-in");
+		}
+		this.show();
+	}
+
+	/**
+	 * This speech continues the last turn: it started within resumeMs of that turn's end and
+	 * before its reply could be heard. Once you hear the reply, what you say is a reaction to it.
+	 */
+	private resumes(startClock: number, startAt: number) {
+		const cur = this.current;
+		// Once the agent acts, carrying on is a new request (queued), not the rest of the sentence.
+		if (!cur || this.config.resumeMs <= 0 || cur.continues || cur.acting) return false;
+		const heardReply = cur.audibleAt !== undefined && cur.audibleAt + 300 < startAt; // ~300 ms to reach the speaker
+		return !heardReply && startClock - cur.endClock <= this.config.resumeMs;
+	}
+
+	/**
+	 * How much this sounds like the voiceprint. A short continuation is scored together with the
+	 * turn it continues. Under 1.5 s of speech the score is unreliable, so the bar drops to 40%.
+	 */
+	private async speakerScore(audio: Float32Array, prior?: Float32Array, relaxShort = true) {
+		const s = this.d.speaker;
+		if (!this.config.onlyMe || !s?.voiceprint) return null;
+		try {
+			const clip = prior && trimSilence(audio).length < 1.5 * RATE ? concat([prior, audio]) : audio;
+			const seconds = trimSilence(clip).length / RATE;
+			const { vector } = await s.encoder.embed(clip);
+			const threshold = relaxShort && seconds < 1.5 ? this.config.speakerThreshold * 0.4 : this.config.speakerThreshold;
+			return { score: cosine(vector, s.voiceprint), threshold };
+		} catch {
+			return null; // too short to tell: let it through
+		}
+	}
+
+	/** The early check before stopping a reply: the full bar, so a stranger can't stop it. */
+	private async soundsLikeMe(audio: Float32Array) {
+		const r = await this.speakerScore(audio, undefined, false);
+		return !r || r.score >= r.threshold * 0.8;
+	}
+
+	private async respond(audio: Float32Array, t: { endReason: string; silenceMs?: number; endClock: number; startClock: number; transcript?: string; pauses?: PauseRecord[]; startAt: number }) {
+		if (this.closed) return;
+		const id = ++this.turnId;
+		const resumed = this.resumes(t.startClock, t.startAt) ? this.current : null;
+		const t0 = performance.now();
+		// Transcribe (unless the last pause's words are the whole turn) and check the voice, side by side.
+		const [stt, speaker] = await Promise.all([
+			(t.transcript !== undefined ? Promise.resolve({ text: t.transcript, ms: 0 }) : this.d.speech.transcribe(audio)).catch((e: Error) => {
+				this.d.out({ type: "error", text: `Speech-to-text failed: ${e.message}` });
+				return { text: "", ms: 0 };
+			}),
+			this.speakerScore(audio, resumed?.audio),
+		]);
+		const text = stt.text.trim();
+		const base = { endReason: t.endReason, speechSeconds: audio.length / RATE, silenceMs: t.silenceMs, sttReused: t.transcript !== undefined, sttMs: performance.now() - t0 };
+		let heard: Heard | { kind: "not-me"; reason: string } = this.config.ignoreNoise
+			? heardAs(text, { asked: this.lastHeard().trim().endsWith("?"), names: Object.values(this.d.names ?? {}) })
+			: { kind: text ? "request" : "empty", reason: "" };
+		// Its own voice, picked up by the microphone (a phone's speaker, no echo cancelling): ignored
+		// without a note, and never answered when the person then asks whether it's there.
+		if (this.echo(text)) {
+			this.d.out({ type: "turn", summary: { id, ...base, heard: "echo", ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
+			this.show();
+			return;
+		}
+		// "Stop" works for anyone: stopping is harmless, and a missed "stop" is the worst miss.
+		if (speaker && speaker.score < speaker.threshold && heard.kind !== "empty" && heard.kind !== "stop") heard = { kind: "not-me", reason: "doesn't sound like you" };
+		// A continuation is judged together with what came before ("…please. What" + "is it?").
+		if (resumed && heard.kind !== "not-me" && heard.kind !== "empty" && heard.kind !== "stop") heard = { kind: "request", reason: "continues the last turn" };
+		if (heard.kind === "check-in") {
+			this.d.out({ type: "turn", summary: { id, ...base, heard: heard.kind, ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
+			// "Are you there?" (in your voice) right after a turn the voice check refused: that turn
+			// was most likely yours, so it's answered now.
+			const last = [...this.refused].at(-1);
+			if (last && !this.busy && this.now() - last[1].at < REFUSED_RECENT_MS) {
+				this.overrule(last[0]);
+				return;
+			}
+			this.checkIn();
+			this.touch();
+			this.show();
+			return;
+		}
+		if (heard.kind !== "request") {
+			const summary: TurnSummary = { id, ...base, heard: heard.kind, ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false };
+			this.d.out({ type: "turn", summary });
+			if (heard.kind === "stop") this.interrupt("stop");
+			if (heard.kind === "not-me") {
+				this.refused.set(id, { text, audio, endClock: t.endClock, at: this.now() });
+				while (this.refused.size > 5) this.refused.delete(this.refused.keys().next().value!);
+			}
+			if (heard.kind !== "empty" && heard.kind !== "stop") this.d.out({ type: "ignored", turn: id, reason: heard.kind === "not-me" ? "not-me" : "noise", text });
+			this.touch();
+			this.show();
+			return;
+		}
+		await this.accept(id, text, audio, t.endClock, base, speaker, resumed);
+	}
+
+	/** A request: whatever was playing stops; a continuation replaces the turn it continues. */
+	private async accept(id: number, said: string, audio: Float32Array, endClock: number, base: Omit<TurnSummary, "id" | "heard" | "firstPhraseMs" | "firstAudioMs" | "interrupted">, speaker: { score: number; threshold: number } | null, resumed: Live | null = null) {
+		// The agent is acting (a tool, an approval) and hasn't started answering: cancelling would
+		// throw its work away, so this request goes next. Talking over its answer still interrupts.
+		const cur = this.current;
+		if (!resumed && cur && !cur.done && cur.acting && !cur.audibleAt) {
+			this.queued = { id, text: said, audio, endClock, base, speaker };
+			cur.say?.(this.pick(QUEUED));
+			return;
+		}
+		if (this.busy) this.interrupt(resumed ? "resumed" : "barge-in");
+		const text = resumed ? `${resumed.text} ${said}`.trim() : said;
+		const summary: TurnSummary = { id, ...base, heard: "request", ...(speaker ? { speaker } : {}), ...(resumed ? { continues: resumed.id } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false };
+		if (resumed) resumed.summary.endedBy = "resumed";
+		const live: Live = { id, text, abort: new AbortController(), endClock, audio: resumed ? concat([resumed.audio, audio]) : audio, done: false, phrases: new Map(), acting: false, ...(resumed ? { continues: resumed.id } : {}), summary };
+		this.current = live;
+		this.d.out({ type: "heard", turn: id, text, ...(resumed ? { continues: resumed.id } : {}) });
+		this.touch();
+		await this.speakAnswer(live);
+	}
+
+	private async speakAnswer(live: Live) {
+		const { abort, id, summary } = live;
+		const t0 = performance.now();
+		const queue: { text: string; local: boolean }[] = [];
+		let wake: (() => void) | null = null;
+		let answered = false;
+		let said = false;
+		let n = 0;
+		/** When something was last said or played in this turn, and how often it has said it's still on it. */
+		let lastProgress = performance.now();
+		let stills = 0;
+		let toldWaiting = -Infinity;
+		this.speaking = true;
+		this.waiting = false;
+		this.show();
+		const voice = (async () => {
+			for (;;) {
+				if (abort.signal.aborted) return;
+				const next = queue.shift();
+				if (next === undefined) {
+					if (answered) return;
+					await new Promise<void>((r) => (wake = r));
+					continue;
+				}
+				const { text, local } = next;
+				const clip = `t${id}.${++n}`;
+				live.phrases.set(clip, { text, played: false, local });
+				this.said.push({ text, at: this.now() });
+				let started = false;
+				try {
+					await this.d.speech.speak(text, {
+						signal: abort.signal,
+						onAudio: (chunk, rate) => {
+							if (abort.signal.aborted || !chunk.length) return;
+							if (!started) {
+								started = true;
+								// The voice's own words ("One sec.") don't count as the answer having started.
+								if (!local) {
+									summary.firstAudioMs ??= performance.now() - t0;
+									live.audibleAt ??= this.now();
+								}
+								this.outstanding.add(clip);
+							}
+							lastProgress = performance.now();
+							this.d.out({ type: "play", clip, pcm: toPcm16(chunk, rate), rate: OUT_RATE, last: false });
+							this.show();
+						},
+					});
+				} catch (e) {
+					if (!abort.signal.aborted) this.d.out({ type: "error", text: `Text-to-speech failed: ${(e as Error).message}` });
+				}
+				if (started && !abort.signal.aborted) this.d.out({ type: "play", clip, pcm: new Int16Array(0), rate: OUT_RATE, last: true });
+			}
+		})();
+		const splitter = new PhraseSplitter();
+		const say = (phrase: string, local = false) => {
+			const text = local ? phrase : speakable(phrase);
+			if (!text) return;
+			if (!local) summary.firstPhraseMs ??= performance.now() - t0;
+			said = true;
+			lastProgress = performance.now();
+			queue.push({ text, local });
+			wake?.();
+		};
+		live.say = (text) => say(text, true);
+		// Nothing said a while after the question: "One sec." Then, after long quiet stretches, that
+		// it's still on it.
+		let tools = 0;
+		const still = setInterval(() => {
+			if (answered || abort.signal.aborted || this.waiting || queue.length || this.outstanding.size) return;
+			if (!said && this.config.ack) {
+				if (performance.now() - t0 >= this.config.ackAfterMs) say(this.pick(ACKS), true);
+				return;
+			}
+			if (performance.now() - lastProgress < (stills ? this.config.stillAgainMs : this.config.stillFirstMs)) return;
+			stills++;
+			say(this.pick(STILL), true);
+		}, 500);
+		let answer = "";
+		try {
+			for await (const e of this.d.answer(live.text, { signal: abort.signal, continues: !!live.continues })) {
+				if (abort.signal.aborted) break;
+				if (e.kind === "text") {
+					answer += e.text;
+					for (const p of splitter.push(e.text)) say(p);
+				} else if (e.kind === "tool") {
+					live.acting = true;
+					if (this.config.ack && !said && ++tools >= 2) say(this.pick(ACKS), true);
+				} else if (e.kind === "catching-up") {
+					if (e.on && !this.catchingUp) {
+						say(this.pick(CATCHING_UP), true);
+						stills = 1; // it said why it's quiet: the next reminder waits the longer interval
+					}
+					this.catchingUp = e.on;
+					this.show();
+				} else if (e.kind === "waiting") {
+					this.waiting = e.on;
+					if (e.on) {
+						live.acting = true;
+						this.touch();
+						// Once per wait (and not again within 20 s): the person may not be looking.
+						if (performance.now() - toldWaiting > 20_000) {
+							toldWaiting = performance.now();
+							say(this.pick(WAITING), true);
+						}
+					} else lastProgress = performance.now();
+					this.show();
+				}
+			}
+			if (!abort.signal.aborted) for (const p of splitter.flush()) say(p);
+		} catch (e) {
+			if (!abort.signal.aborted) this.d.out({ type: "error", text: (e as Error).message });
+		} finally {
+			answered = true;
+			clearInterval(still);
+			this.waiting = false;
+			this.catchingUp = false;
+			(wake as (() => void) | null)?.();
+		}
+		await voice;
+		if (!abort.signal.aborted && answer) this.lastAnswer = answer;
+		live.done = true;
+		live.say = undefined;
+		if (this.current === live) this.speaking = false;
+		this.touch();
+		this.d.out({ type: "turn", summary });
+		this.show();
+		// A request made while it was acting goes now.
+		const q = this.queued;
+		if (q && this.current === live && !this.closed) {
+			this.queued = null;
+			await this.accept(q.id, q.text, q.audio, q.endClock, q.base, q.speaker);
+		}
+	}
+
+	/** "Are you still there?": still on it while the agent works, "I'm here" otherwise; the voice keeps going. */
+	private checkIn() {
+		if (this.outstanding.size) return; // it's talking: that answers it
+		const cur = this.current;
+		if (cur && !cur.done && cur.say) cur.say(this.pick(STILL));
+		else void this.speakLocal(this.pick(HERE));
+	}
+
+	/** Says something of its own outside an answer. */
+	private async speakLocal(text: string, clip = `l${++this.local.n}`): Promise<boolean> {
+		const abort = new AbortController();
+		this.local.abort = abort;
+		this.said.push({ text, at: this.now() });
+		let started = false;
+		try {
+			await this.d.speech.speak(text, {
+				signal: abort.signal,
+				onAudio: (chunk, rate) => {
+					if (abort.signal.aborted || !chunk.length) return;
+					if (!started) {
+						started = true;
+						this.outstanding.add(clip);
+					}
+					this.d.out({ type: "play", clip, pcm: toPcm16(chunk, rate), rate: OUT_RATE, last: false });
+					this.show();
+				},
+			});
+		} catch {}
+		if (started && !abort.signal.aborted) this.d.out({ type: "play", clip, pcm: new Int16Array(0), rate: OUT_RATE, last: true });
+		return started && !abort.signal.aborted;
+	}
+}
+
+/** Speech goes out as 24 kHz PCM16, whatever the server produced. */
+export function toPcm16(chunk: Float32Array, rate: number): Int16Array {
+	const s = rate === OUT_RATE ? chunk : resample(chunk, rate, OUT_RATE);
+	const pcm = new Int16Array(s.length);
+	for (let i = 0; i < s.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(s[i]! * 32767)));
+	return pcm;
+}

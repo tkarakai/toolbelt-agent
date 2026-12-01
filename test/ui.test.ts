@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { validateTree } from "@toolbelt/sdk/validation";
-import type { Node } from "@toolbelt/sdk";
+import type { Message, Node } from "@toolbelt/sdk";
 import { DEFAULTS, MODEL_API_DEFAULTS, type Settings } from "../src/settings";
-import { askSuggestions, floating, SUGGESTIONS, type ModelList, type ViewState } from "../src/ui";
+import { actions, askSuggestions, floating, SUGGESTIONS, type ModelList, type ViewState } from "../src/ui";
 import type { ThreadMeta } from "../src/threads";
 
 const base: ViewState = {
@@ -31,9 +31,9 @@ const card = (t: ReturnType<typeof view>) => t.children.find((c) => c.type === "
 
 test("first run lists every agent, with no way back to a chat yet", () => {
 	const t = view({ settings: DEFAULTS });
-	expect(t).toMatchObject({ mode: "panel", subtitle: "Agent settings", actions: [] });
+	expect(t).toMatchObject({ mode: "panel", subtitle: "Assistant settings", actions: [] });
 	const items = list(t).items;
-	expect(items.map((i) => i.title)).toEqual(["Model API", "Claude Code", "Codex", "Gemini CLI", "Add an ACP agent…"]);
+	expect(items.map((i) => i.title)).toEqual(["Direct", "Claude Code", "Codex", "Gemini CLI", "Add an ACP agent…"]);
 	// The Model API agent needs a model before it can be used.
 	expect(items[0]).toMatchObject({ subtitle: "oMLX · no model yet", actions: [] });
 	expect(items[1]).toMatchObject({ subtitle: "Installed", actions: [{ id: "use", inline: true }] });
@@ -92,7 +92,7 @@ test("another agent's page offers to use it, keeping the one in use if it fails"
 
 test("an empty chat is an ask bar with suggestions", () => {
 	const t = view({});
-	expect(t).toMatchObject({ mode: "bar", subtitle: "Claude Code", suggestions: SUGGESTIONS, busy: false });
+	expect(t).toMatchObject({ mode: "bar", subtitle: "via Claude Code", suggestions: SUGGESTIONS, busy: false });
 	expect(t.children.map((c) => c.type)).toEqual(["composer"]);
 });
 
@@ -102,9 +102,18 @@ test("a conversation is a panel; working shows Stop and disables the composer", 
 	expect(idle).toMatchObject({ mode: "panel", busy: false });
 	expect(idle.actions!.map((a) => a.id)).toEqual(["new-chat", "collapse", "settings"]);
 	const busy = view({ messages, status: "working" });
-	expect(busy).toMatchObject({ busy: true, subtitle: "Claude Code · working…" });
+	expect(busy).toMatchObject({ busy: true, subtitle: "via Claude Code · working…" });
 	expect(busy.actions!.map((a) => a.id)).toEqual(["stop", "settings"]);
 	expect((busy.children.at(-1) as any).action.disabled).toBe(true);
+});
+
+test("a long chat offers its earlier messages, a step at a time", () => {
+	const messages = [{ role: "user" as const, text: "hi" }, { role: "assistant" as const, text: "Hello" }];
+	const chat = (t: ReturnType<typeof view>) => t.children.find((c) => c.type === "conversation") as any;
+	expect(chat(view({ messages })).more).toBeUndefined();
+	expect(chat(view({ messages, earlier: 7 })).more).toEqual({ id: "earlier", label: "Show 7 earlier messages" });
+	expect(chat(view({ messages, earlier: 95 })).more.label).toBe("Show 40 of 95 earlier messages");
+	expect(actions({ settings: base.settings, threads: [] }).earlier).toEqual({ effect: "view" });
 });
 
 test("folded back, the bar shows the last answer's first line", () => {
@@ -197,7 +206,7 @@ const cardById = (t: ReturnType<typeof view>, id: string) => t.children.find((c)
 test("the Model API page: server, key in the Keychain, models, thinking, and where chats go", () => {
 	const settings: Settings = { ...DEFAULTS, modelApi: modelApi({ preset: "omlx", model: "Qwen3.8-27B-4bit" }) };
 	const t = view({ settings, page: { view: "agent", id: "model-api" }, models: { state: "ok", list: [{ id: "Qwen3.8-27B-4bit", context: 65536 }, { id: "small" }] } });
-	expect(t.subtitle).toBe("Model API settings");
+	expect(t.subtitle).toBe("Direct settings");
 	expect(cardById(t, "server").actions).toMatchObject([{ id: "refresh-models", label: "Refresh models" }]);
 	const server = cardById(t, "server");
 	expect(server).toMatchObject({ title: "oMLX", description: "Stays on this Mac" });
@@ -274,6 +283,124 @@ test("a failed Model API test opens “Before you start” at what went wrong", 
 });
 test("while a ToolBelt call waits for the person's approval, the chat's title says so", () => {
 	const messages = [{ role: "user" as const, text: "Mark it done" }, { role: "tool" as const, text: "Waiting for your approval in ToolBelt…", tool: { name: "run_action" } }];
-	expect(view({ status: "working", messages, waiting: true })).toMatchObject({ busy: true, subtitle: "Claude Code · waiting for your approval…" });
-	expect(view({ status: "working", messages, waiting: false }).subtitle).toBe("Claude Code · working…");
+	expect(view({ status: "working", messages, waiting: true })).toMatchObject({ busy: true, subtitle: "via Claude Code · waiting for your approval…" });
+	expect(view({ status: "working", messages, waiting: false }).subtitle).toBe("via Claude Code · working…");
+});
+
+// ── voice (capability `ui.voice`) ──
+const voiceView = (over: Partial<NonNullable<ViewState["voice"]>> = {}): NonNullable<ViewState["voice"]> => ({ hasVoiceprint: false, enroll: { composer: { only: true, label: "Record" }, step: null }, ...over });
+const composerOf = (t: ReturnType<typeof view>) => t.children.find((c) => c.type === "composer") as Extract<Node, { type: "composer" }>;
+
+test("voice: the composer takes voice only when it's on, and stays usable while talking", () => {
+	expect(composerOf(view({})).voice).toBeUndefined();
+	expect(composerOf(view({ voice: voiceView() })).voice).toBeUndefined();
+	const on = composerOf(view({ voice: voiceView({ composer: { label: "Talk" } }) }));
+	expect(on.voice).toEqual({ label: "Talk" });
+	// While an answer is spoken the strip shows; the box isn't disabled under it.
+	const talking = composerOf(view({ status: "working", messages: [{ role: "user", text: "hi" }], voice: voiceView({ composer: { label: "Talk", state: "speaking" } }) }));
+	expect(talking).toMatchObject({ voice: { state: "speaking" }, action: { disabled: false } });
+});
+
+test("voice: the agents list offers Voice beside the agents, on hosts that take it", () => {
+	const lists = (t: ReturnType<typeof view>) => t.children.filter((c) => c.type === "list") as Extract<Node, { type: "list" }>[];
+	expect(lists(view({ page: { view: "agents" } })).map((l) => l.id)).toEqual(["agents"]);
+	const withVoice = lists(view({ page: { view: "agents" }, voice: voiceView() }));
+	expect(withVoice.map((l) => l.id)).toEqual(["agents", "voice"]);
+	expect(withVoice[1]!.items[0]).toMatchObject({ id: "voice", title: "Voice", subtitle: expect.stringContaining("Off") });
+	const on = lists(view({ page: { view: "agents" }, settings: { ...base.settings, voice: { ...DEFAULTS.voice, on: true, onlyMe: true } }, voice: voiceView() }));
+	expect(on[1]!.items[0]!.subtitle).toBe("On · ⌘⇧K starts talking · only answers you");
+});
+
+test("voice settings: models from the server, pauses, the quiet spell, and only answering you", () => {
+	const t = view({ page: { view: "voice" }, voice: voiceView({ models: { state: "ok", stt: ["parakeet-tdt-0.6b-v3"], tts: ["Kokoro-82M-bf16"], voices: ["af_heart", "am_adam"] } }) });
+	expect(t.subtitle).toBe("Voice settings");
+	const form = t.children.find((c) => c.type === "form") as Extract<Node, { type: "form" }>;
+	expect(form.fields.map((f) => f.id)).toEqual(["on", "stt", "tts", "voice", "longWait", "idle", "show"]);
+	expect((form.fields[3] as { options: { value: string; label: string }[] }).options.map((o) => o.label)).toEqual(["Best available (Heart)", "Heart"]); // am_adam is graded F+
+	expect((form.fields[1] as { options: { value: string }[] }).options.map((o) => o.value)).toEqual(["", "parakeet-tdt-0.6b-v3"]);
+	expect(card(t)).toMatchObject({ id: "only-me", actions: [{ id: "voice-enroll", label: "Record my voice" }], children: [] });
+	const enrolled = view({ page: { view: "voice" }, voice: voiceView({ hasVoiceprint: true }) });
+	expect(card(enrolled)).toMatchObject({ actions: [{ label: "Record again" }, { id: "voice-forget", tone: "destructive" }], children: [{ type: "form", id: "voice-only" }] });
+	const empty = view({ page: { view: "voice" }, voice: voiceView({ models: { state: "ok", stt: [], tts: [], voices: [] } }) });
+	expect(empty.children.some((c) => c.type === "text" && c.text.includes("Parakeet"))).toBe(true);
+});
+
+test("voice only: while talking, the window stays a bar with what the agent is doing", () => {
+	const messages = [{ role: "user" as const, text: "Add bread" }, { role: "tool" as const, text: "Running New task in OnTrack › Tasks", tool: { name: "run_action" } }];
+	const talking = { composer: { label: "Talk", state: "thinking" as const }, models: null, hasVoiceprint: false, enroll: { composer: { label: "Talk" }, step: 0 } };
+	const settings = { ...base.settings, voice: { ...base.settings.voice, show: "voice" as const } };
+	const t = view({ settings, messages, collapsed: true, status: "working", voice: talking });
+	expect(t).toMatchObject({ mode: "bar", busy: true });
+	expect(t.actions!.map((a) => a.id)).toEqual(["stop", "expand", "settings"]);
+	expect(t.children[0]).toEqual({ type: "text", text: "Running New task in OnTrack › Tasks", tone: "muted" });
+	// Showing the chat, or the chat setting: the panel as usual.
+	expect(view({ settings, messages, collapsed: false, status: "working", voice: talking }).mode).toBe("panel");
+	expect(view({ messages, collapsed: true, status: "working", voice: talking }).mode).toBe("panel");
+});
+
+test("enrolling: one sentence at a time on a strip-only composer", () => {
+	const t = view({ page: { view: "voice-enroll" }, voice: voiceView({ enroll: { composer: { only: true, state: "listening", hint: "Read sentence 2 of 3" }, step: 1 } }) });
+	expect(t.subtitle).toBe("Only answer me");
+	expect(composerOf(t)).toMatchObject({ id: "enroll", voice: { only: true, state: "listening" } });
+	expect(t.children.find((c) => c.type === "markdown")).toMatchObject({ text: expect.stringContaining("Homebrew") });
+});
+
+test("the chat's title says when the agent is catching up on the conversation", () => {
+	const t = view({ status: "working", compacting: true, messages: [{ role: "user", text: "hi" }] });
+	expect(t.subtitle).toBe("via Claude Code · catching up on the conversation…");
+});
+
+test("the chat's title shows how full the agent's context is, once an answer reported it", () => {
+	const messages = [{ role: "user" as const, text: "hi" }, { role: "assistant" as const, text: "Hello." }];
+	expect(view({ messages }).subtitle).toBe("via Claude Code");
+	expect(view({ messages, usage: { used: 12_100, size: 32_000 } }).subtitle).toBe("via Claude Code · context 38%");
+	expect(view({ messages, usage: { used: 40_000, size: 32_000 } }).subtitle).toBe("via Claude Code · context 100%");
+	// The bar too; while working, the title says what it's doing instead.
+	expect(view({ messages, collapsed: true, usage: { used: 16_000, size: 32_000 } }).subtitle).toBe("via Claude Code · context 50%");
+	expect(view({ messages, status: "working", usage: { used: 16_000, size: 32_000 } }).subtitle).toBe("via Claude Code · working…");
+});
+
+test("a problem shows in the bar too (voice only keeps the window a bar)", () => {
+	const t = view({ messages: [{ role: "user", text: "hi" }], collapsed: true, problem: { text: "Agents can't reach ToolBelt yet." } });
+	expect(t.mode).toBe("bar");
+	expect(t.children).toContainEqual({ type: "text", text: "Agents can't reach ToolBelt yet.", tone: "danger" });
+});
+
+test("with a ToolBelt that draws a meter, the context is a ring: filled, amber then red near the limits, moving while summarizing", () => {
+	const messages = [{ role: "user" as const, text: "hi" }, { role: "assistant" as const, text: "Hello." }];
+	const api = { ...DEFAULTS, active: "model-api" as const };
+	const ring = (s: Partial<ViewState>) => view({ settings: api, messages, meter: true, ...s });
+	expect(ring({}).meter).toBeUndefined();
+	const low = ring({ usage: { used: 9_600, size: 32_000 } });
+	expect(low.subtitle).toBe("via Direct (oMLX)");
+	expect(low.meter).toEqual({ value: 0.3, label: "Context 30% full", detail: "9.6k of 32k tokens · summarized past 50%, when you're not waiting", tone: "default" });
+	expect(ring({ usage: { used: 14_000, size: 32_000 } }).meter?.tone).toBe("warning");
+	expect(ring({ usage: { used: 21_000, size: 32_000 } }).meter?.tone).toBe("danger");
+	// A bigger window waits later (16k reserved), so red starts later.
+	expect(ring({ usage: { used: 80_000, size: 128_000 } }).meter?.tone).toBe("warning");
+	expect(ring({ usage: { used: 100_000, size: 128_000 } }).meter?.tone).toBe("danger");
+	// Summarizing: idle, or an answer waiting for it (the ring moves either way).
+	expect(ring({ usage: { used: 17_000, size: 32_000 }, summarizing: true }).meter).toMatchObject({ busy: true, label: "Summarizing the chat" });
+	expect(ring({ status: "working", compacting: true, usage: null }).meter).toMatchObject({ value: 0, busy: true, detail: "The answer continues once it's done" });
+	expect(ring({ usage: { used: 0, size: 32_000, summarized: true } }).meter).toMatchObject({ value: 0, label: "Context: just summarized" });
+	// The bar shows it too; another agent gets plain token counts and later colors.
+	expect(ring({ collapsed: true, usage: { used: 9_600, size: 32_000 } }).meter?.value).toBe(0.3);
+	const other = view({ messages, meter: true, usage: { used: 140_000, size: 200_000 } });
+	expect(other.meter).toEqual({ value: 0.7, label: "Context 70% full", detail: "140k of 200k tokens", tone: "warning" });
+});
+
+test("with a ToolBelt that shows steps, the chat sends thoughts, tool status and whether it's working; otherwise neither", () => {
+	const messages: Message[] = [
+		{ role: "user", text: "What's due?", at: 1 },
+		{ role: "thought", text: "Check OnTrack.", at: 2 },
+		{ role: "tool", text: "ontrack · running…", at: 3, tool: { name: "read_screen", status: "running", detail: "{}" } },
+	];
+	const chat = (t: ReturnType<typeof view>) => t.children.find((c) => c.type === "conversation") as { messages: Message[]; working?: boolean };
+	const steps = chat(view({ messages, status: "working", steps: true }));
+	expect(steps.working).toBe(true);
+	expect(steps.messages).toEqual(messages);
+	const older = chat(view({ messages, status: "working" }));
+	expect(older.working).toBeUndefined();
+	expect(older.messages.map((m) => m.role)).toEqual(["user", "tool"]);
+	expect(older.messages[1]!.tool).toEqual({ name: "read_screen", detail: "{}" });
 });

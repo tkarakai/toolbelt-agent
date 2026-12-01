@@ -61,6 +61,8 @@ export type Config = {
 	maxOutput: number;
 	/** The model's context window, in tokens. */
 	context: number;
+	/** Whether the person set the context size (otherwise it's the preset's, lowered to the server's). */
+	contextSet: boolean;
 	/** Tool rounds per answer. */
 	maxSteps: number;
 	/** Appended after ToolBelt's own instructions. */
@@ -69,6 +71,8 @@ export type Config = {
 	extra: Record<string, unknown>;
 	/** Where chats are kept so they can be reopened; none keeps them in memory only. */
 	state: string | null;
+	/** The model that writes a long chat's summary ("" for the chat's own model): a small one makes it quicker. */
+	summaryModel: string;
 };
 
 export const ENV = {
@@ -84,6 +88,7 @@ export const ENV = {
 	instructions: "TOOLBELT_MODEL_API_INSTRUCTIONS",
 	extra: "TOOLBELT_MODEL_API_EXTRA",
 	state: "TOOLBELT_MODEL_API_STATE",
+	summaryModel: "TOOLBELT_MODEL_API_SUMMARY_MODEL",
 } as const;
 
 /** Body fields the extra fields can't set: they'd replace what the agent sends. */
@@ -112,10 +117,12 @@ export function readConfig(env: Record<string, string | undefined>): Config {
 		thinking,
 		maxOutput: count(env[ENV.maxOutput], 4096, "Max answer length"),
 		context: count(env[ENV.context], p.context, "Context size"),
+		contextSet: !!env[ENV.context]?.trim(),
 		maxSteps: count(env[ENV.maxSteps], 12, "Tool steps per answer"),
 		instructions: env[ENV.instructions]?.trim() ?? "",
 		extra: extraFields(env[ENV.extra]),
 		state: env[ENV.state]?.trim() || null,
+		summaryModel: env[ENV.summaryModel]?.trim() ?? "",
 	};
 }
 
@@ -236,7 +243,7 @@ function modelOf(text: string): string | null {
 export function substitution(c: Pick<Config, "url" | "model" | "preset">, answered: string | undefined | null): string | null {
 	if (!answered || !isLocal(c.url) || sameModel(answered, c.model)) return null;
 	const jit = c.preset.id === "lmstudio" ? ", or turn on just-in-time loading in LM Studio (or load the model there yourself)" : "";
-	return `${c.preset.name} answered with "${answered}" instead of "${c.model}": it doesn't have that model, or couldn't load it. Choose one of its models in the Model API settings${jit}.`;
+	return `${c.preset.name} answered with "${answered}" instead of "${c.model}": it doesn't have that model, or couldn't load it. Choose one of its models in the Direct settings${jit}.`;
 }
 
 /**
@@ -262,13 +269,33 @@ function detailOf(text: string): string {
 	}
 }
 
-/** The server's models (`GET <url>/models`), for the settings' model list. */
+/**
+ * The server's models (`GET <url>/models`), for the settings' model list, with each one's context
+ * window where the server says: `context_length` (OpenRouter, LM Studio), `max_context_window` or
+ * `max_model_len` (oMLX, vLLM).
+ */
 export async function listModels(c: Pick<Config, "url" | "api" | "key">, fetcher: typeof fetch = fetch): Promise<{ id: string; context?: number }[]> {
 	const r = await fetcher(`${c.url}/models`, { headers: authHeaders(c.api, c.key), signal: AbortSignal.timeout(10_000) });
 	if (r.status === 401 || r.status === 403) throw new Error("The server refused the API key.");
 	if (!r.ok) throw new Error(`The server answered ${r.status} for its model list.`);
-	const body = (await r.json()) as { data?: { id?: string; context_length?: number; max_context_window?: number }[] };
-	return (body.data ?? [])
-		.filter((m): m is { id: string; context_length?: number; max_context_window?: number } => typeof m.id === "string")
-		.map((m) => ({ id: m.id, ...(m.context_length || m.max_context_window ? { context: m.context_length ?? m.max_context_window } : {}) }));
+	const body = (await r.json()) as { data?: { id?: unknown; context_length?: unknown; max_context_window?: unknown; max_model_len?: unknown }[] };
+	const tokens = (n: unknown) => (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : undefined);
+	return (body.data ?? []).flatMap((m) => {
+		if (typeof m.id !== "string") return [];
+		const context = tokens(m.context_length) ?? tokens(m.max_context_window) ?? tokens(m.max_model_len);
+		return [{ id: m.id, ...(context ? { context } : {}) }];
+	});
+}
+
+/**
+ * The context to work with when the person didn't set one: the preset's, or the server's window
+ * for the model if that's smaller (llama.cpp's default is 4k). Never larger than the preset's:
+ * on a local server a long chat is read again whole whenever its cache is lost, so summarizing at
+ * a modest size keeps that wait short.
+ */
+export async function fitContext(c: Config, fetcher: typeof fetch = fetch): Promise<number> {
+	if (c.contextSet) return c.context;
+	const listed = await listModels(c, fetcher).catch(() => []);
+	const window = listed.find((m) => m.id === c.model)?.context ?? listed.find((m) => sameModel(m.id, c.model))?.context;
+	return window ? Math.min(window, c.context) : c.context;
 }

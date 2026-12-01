@@ -1,0 +1,423 @@
+// Talking to the agent (capability `ui.voice`): connects ToolBelt's voice sessions to the voice
+// engine (src/voice/) and the engine to the conversation. A spoken turn is asked like a typed one
+// (it lands in the same chat, saved the same way), and the answer is spoken as it streams in.
+// Enrollment ("Only answer me") records three sentences on its own composer and keeps the
+// voiceprint, 512 numbers and no audio, in the plugin's data.
+//
+// The engine and its models load only when someone starts talking, so a person who never turns
+// voice on pays nothing but the download.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { ComposerVoice, Context, VoicePlayed, VoiceStart, VoiceStopReason } from "@toolbelt/sdk";
+import type { SessionUpdate } from "./acp";
+import type { AgentSession } from "./session";
+import type { VoiceSettings } from "./settings";
+import type { AnswerEvent, EngineOut, VoiceEngine } from "./voice/engine";
+import type { SpeechServer } from "./voice/speech";
+
+/** The sentences read to make a voiceprint (varied sounds, the plugins' names). */
+export const ENROLL_SENTENCES = [
+	"Show me what's overdue in OnTrack, and move the roofer call to Friday afternoon.",
+	"Are there any updates for my Homebrew packages, or processes using too much memory?",
+	"Okay, thanks. Read me the next three tasks, then stop and wait for me.",
+];
+/** The enrollment page's composer; the chat's is "ask". */
+export const ENROLL_COMPOSER = "enroll";
+/** A problem as the voice says it: "Settings → Agents → “Let agents use ToolBelt”" reads as words. */
+export function spokenProblem(text: string): string {
+	return text.replace(/\s*→\s*/g, ", ").replace(/[“”"]/g, "").replace(/\s+/g, " ").trim();
+}
+
+/** The voice note's action: answer a turn the voice check refused. */
+export const HEARD = "voice-heard";
+
+type Loaded = {
+	engine: typeof import("./voice/engine");
+	turn: typeof import("./voice/turn");
+	speaker: typeof import("./voice/speaker");
+	speech: typeof import("./voice/speech");
+	vad: () => Promise<import("./voice/turn").SileroVad>;
+	smart: import("./voice/turn").SmartTurn;
+	encoder: import("./voice/speaker").SpeakerEncoder | null;
+};
+
+export type TalkOptions = {
+	/** The voice data folder (the voiceprint). */
+	dir: string;
+	/** Where the models and onnxruntime are: the plugin's payload/voice, or the checkout's when developing. */
+	payload: string;
+	settings: () => VoiceSettings;
+	/** The Model API server's address and key, for speech. */
+	server: () => Promise<SpeechServer>;
+	session: AgentSession;
+	/** Asks a spoken question in the chat (persisting it as typed questions are). */
+	ask: (text: string) => Promise<void>;
+	/** Something the window shows changed. */
+	changed: () => void;
+	/** The voice settings changed (only answer me, after enrolling). */
+	saveVoice: (next: VoiceSettings) => void;
+	/** The conversation went quiet after an answer was spoken: nobody is waiting. */
+	idle?: () => void;
+	/** A conversation started. */
+	started?: () => void;
+	/** Plugin ids → names, for "Checking OnTrack." */
+	names?: () => Record<string, string>;
+	log?: (line: string) => void;
+};
+
+type Enrolling = { session: string; clips: Float32Array[]; detector: import("./voice/turn").TurnDetector; chain: Promise<unknown>; saving: boolean };
+
+export class Talk {
+	private loaded: Promise<Loaded> | null = null;
+	private ctx?: Context;
+	/** The conversation on, if any. */
+	private live: { session: string; engine: VoiceEngine | null; pending: Int16Array[]; failed: boolean } | null = null;
+	private enrolling: Enrolling | null = null;
+	/** What the strip shows. */
+	private view: Omit<ComposerVoice, "label"> = {};
+	private noteTimer: ReturnType<typeof setTimeout> | null = null;
+	private noteTurn: number | null = null;
+	private told = new Set<string>();
+
+	constructor(private readonly o: TalkOptions) {}
+
+	/** The voice is answering: thinking, speaking or waiting for the person (the agent isn't idle). */
+	get speaking() {
+		return !!this.live && !!this.view.state && this.view.state !== "listening" && this.view.state !== "holding";
+	}
+
+	/** The person is talking: a request may be on its way. */
+	get hearing() {
+		return !!this.live && this.heard;
+	}
+	private heard = false;
+
+	/** The chat composer's voice, when voice is on and ToolBelt takes it. */
+	composer(ctx: Context | undefined): ComposerVoice | undefined {
+		if (!ctx?.capabilities.has("ui.voice") || !this.o.settings().on) return undefined;
+		return { label: "Talk", ...(this.live ? this.view : {}) };
+	}
+
+	/** The enrollment composer's voice. */
+	enrollComposer(): ComposerVoice {
+		const e = this.enrolling;
+		const n = e?.clips.length ?? 0;
+		return { only: true, label: "Record", ...(e ? { state: "listening" as const, hint: e.saving ? "Saving your voice…" : `Read sentence ${n + 1} of ${ENROLL_SENTENCES.length}` } : {}) };
+	}
+
+	/** Which sentence enrollment is on (0-based; the length when done), or null when not recording. */
+	enrollStep(): number | null {
+		return this.enrolling ? this.enrolling.clips.length : null;
+	}
+
+	get hasVoiceprint() {
+		return existsSync(join(this.o.dir, "voiceprint.json"));
+	}
+
+	/** The SDK's voice handlers. */
+	handlers = {
+		start: (start: VoiceStart, ctx: Context) => this.start(start, ctx),
+		audio: (session: string, pcm: Int16Array) => this.audio(session, pcm),
+		played: (p: VoicePlayed) => {
+			if (this.live?.session === p.session) this.live.engine?.played(p.clip, p.outcome);
+		},
+		mute: (session: string, on: boolean) => {
+			if (this.live?.session === session) this.live.engine?.mute(on);
+		},
+		stop: (session: string, reason: VoiceStopReason) => this.stopped(session, reason),
+	};
+
+	/** "That was me": answers the turn the voice check refused last. */
+	overrule() {
+		if (this.noteTurn !== null) this.live?.engine?.overrule(this.noteTurn);
+		this.note(undefined);
+	}
+
+	/** The voice settings changed: the engine on takes them at once. */
+	updated() {
+		const s = this.o.settings();
+		this.live?.engine?.update({ longWaitMs: s.longWait, idleCloseMs: s.idle * 1000, onlyMe: s.onlyMe && this.hasVoiceprint });
+		if (!s.on && this.live && this.ctx) this.ctx.voice.end(this.live.session);
+	}
+
+	/** Forgets the voiceprint (and stops checking for it). */
+	async forget() {
+		const l = await this.load().catch(() => null);
+		if (l) l.speaker.deleteVoiceprint(this.o.dir);
+		this.live?.engine?.setVoiceprint(null);
+		this.o.saveVoice({ ...this.o.settings(), onlyMe: false });
+	}
+
+	close() {
+		if (this.live && this.ctx) this.ctx.voice.end(this.live.session);
+		this.live?.engine?.close();
+		this.live = null;
+		this.enrolling = null;
+	}
+
+	private load(): Promise<Loaded> {
+		this.loaded ??= (async () => {
+			const runtime = await import("./voice/runtime");
+			const pkg = join(this.o.payload, "onnxruntime-node");
+			await runtime.loadRuntime({ models: join(this.o.payload, "models"), ...(existsSync(pkg) ? { onnxruntime: pkg } : {}) });
+			const [engine, turn, speaker, speech] = await Promise.all([import("./voice/engine"), import("./voice/turn"), import("./voice/speaker"), import("./voice/speech")]);
+			const smart = await turn.SmartTurn.load();
+			const encoder = await speaker.SpeakerEncoder.load().catch((e) => (this.o.log?.(`voice: no speaker model (${(e as Error).message})`), null));
+			return { engine, turn, speaker, speech, smart, encoder, vad: () => turn.SileroVad.load() };
+		})();
+		this.loaded.catch(() => (this.loaded = null));
+		return this.loaded;
+	}
+
+	private async start(start: VoiceStart, ctx: Context) {
+		this.ctx = ctx;
+		if (start.composer === ENROLL_COMPOSER) return this.startEnrolling(start.session, ctx);
+		this.live?.engine?.close();
+		const live = { session: start.session, engine: null as VoiceEngine | null, pending: [] as Int16Array[], failed: false };
+		this.live = live;
+		this.view = { state: "listening" };
+		this.o.started?.();
+		this.o.changed();
+		try {
+			const l = await this.load();
+			const s = this.o.settings();
+			const server = await this.o.server();
+			const models = await l.speech.speechModels(server).catch(() => ({ stt: [] as string[], tts: [] as string[] }));
+			const stt = s.stt || l.speech.pickStt(models.stt);
+			const tts = s.tts || l.speech.pickTts(models.tts);
+			if (!stt || !tts) throw new Error(`Talking needs a speech-to-text and a text-to-speech model on your model server (${server.url}). In oMLX, add Parakeet and Kokoro.`);
+			const voice = s.voice || l.speech.pickVoice(await l.speech.voices(server, tts));
+			const voiceprint = s.onlyMe ? l.speaker.loadVoiceprint(this.o.dir) : null;
+			if (this.live !== live) return;
+			live.engine = new l.engine.VoiceEngine({
+				vad: await l.vad(),
+				smart: l.smart,
+				speech: {
+					transcribe: (audio) => l.speech.transcribe(server, audio, stt, { prompt: VOCABULARY }),
+					speak: (text, o) => l.speech.speak(server, text, tts, { voice, signal: o.signal, onAudio: o.onAudio }),
+				},
+				answer: (text, o) => this.answer(text, o),
+				out: (m) => this.out(live.session, m),
+				config: { longWaitMs: s.longWait, idleCloseMs: s.idle * 1000, onlyMe: !!voiceprint },
+				...(l.encoder ? { speaker: { encoder: l.encoder, voiceprint: voiceprint?.v ?? null } } : {}),
+				names: this.o.names?.() ?? {},
+			});
+			for (const p of live.pending) live.engine.push(p);
+			live.pending = [];
+		} catch (e) {
+			live.failed = true;
+			ctx.toast((e as Error).message, "error");
+			this.o.log?.(`voice: ${(e as Error).message}`);
+			ctx.voice.end(live.session);
+			if (this.live === live) this.live = null;
+			this.o.changed();
+		}
+	}
+
+	private audio(session: string, pcm: Int16Array) {
+		if (this.enrolling?.session === session) return this.enrollAudio(pcm);
+		const live = this.live;
+		if (live?.session !== session || live.failed) return;
+		if (live.engine) live.engine.push(pcm);
+		else if (live.pending.length < 300) live.pending.push(pcm); // about 18 s while the models load
+	}
+
+	private stopped(session: string, reason: VoiceStopReason) {
+		if (this.enrolling?.session === session) {
+			this.enrolling = null;
+			this.o.changed();
+			return;
+		}
+		if (this.live?.session !== session) return;
+		this.o.log?.(`voice: session ended (${reason})`);
+		this.live.engine?.close();
+		this.live = null;
+		this.view = {};
+		this.note(undefined);
+		this.o.changed();
+	}
+
+	/** What the engine says: the strip, audio, the chat. */
+	private out(session: string, m: EngineOut) {
+		const ctx = this.ctx;
+		if (!ctx || this.live?.session !== session) return;
+		switch (m.type) {
+			case "state": {
+				const was = this.view.state;
+				this.heard = !!m.hearing;
+				this.view = { ...this.view, state: m.state, words: m.words, hint: m.hint };
+				// Back to listening after an answer was spoken: the agent can tidy up now.
+				if (m.state === "listening" && (was === "speaking" || was === "thinking" || was === "waiting")) this.o.idle?.();
+				if (!m.words) delete this.view.words;
+				if (!m.hint) delete this.view.hint;
+				this.o.changed();
+				break;
+			}
+			case "play":
+				ctx.voice.play(session, m.clip, m.pcm, { rate: m.rate, last: m.last });
+				break;
+			case "flush":
+				ctx.voice.flush(session);
+				break;
+			case "cut":
+				this.o.session.chat.cut(m.spoken);
+				this.o.changed();
+				break;
+			case "ignored":
+				this.noteTurn = m.reason === "not-me" ? m.turn : null;
+				this.note(m.reason === "not-me" ? { text: "Not your voice", action: { id: HEARD, label: "That was me" } } : { text: `Not answered: “${m.text.slice(0, 40)}”` });
+				break;
+			case "end":
+				ctx.voice.end(session);
+				this.stopped(session, "person");
+				break;
+			case "turn": {
+				const t = m.summary;
+				this.o.log?.(`voice turn ${t.id}: ${t.heard}${t.continues ? ` (continues ${t.continues})` : ""}, ${t.speechSeconds.toFixed(1)} s of speech, ${t.sttReused ? "words from the pause" : `speech-to-text ${Math.round(t.sttMs)} ms`}${t.speaker ? `, voice ${t.speaker.score.toFixed(2)} (needs ${t.speaker.threshold.toFixed(2)})` : ""}, first phrase ${fmt(t.firstPhraseMs)}, first sound ${fmt(t.firstAudioMs)}${t.interrupted ? `, cut short (${t.endedBy})` : ""}`);
+				break;
+			}
+			case "error":
+				if (!this.told.has(m.text)) {
+					this.told.add(m.text);
+					ctx.toast(m.text, "error");
+				}
+				this.o.log?.(`voice: ${m.text}`);
+				break;
+			case "heard":
+				break;
+		}
+	}
+
+	/** A short note above the strip, for a few seconds. */
+	private note(note: ComposerVoice["note"]) {
+		if (this.noteTimer) clearTimeout(this.noteTimer);
+		this.noteTimer = null;
+		if (note) {
+			this.view = { ...this.view, note };
+			this.noteTimer = setTimeout(() => this.note(undefined), 5000);
+		} else {
+			delete this.view.note;
+			this.noteTurn = null;
+		}
+		this.o.changed();
+	}
+
+	/**
+	 * The engine's answer stream: the question goes to the agent like a typed one, and its answer
+	 * comes back as it streams (text, tool calls, approvals being waited for). Aborting stops the
+	 * agent. A continuation takes back the question it continues, so the chat shows it whole.
+	 */
+	private async *answer(text: string, o: { signal: AbortSignal; continues: boolean }): AsyncGenerator<AnswerEvent> {
+		const session = this.o.session;
+		if (session.busy) {
+			session.stop();
+			for (let i = 0; i < 60 && session.busy; i++) await sleep(50);
+			if (session.busy) return;
+		}
+		if (o.continues) session.chat.retract();
+		const queue: AnswerEvent[] = [];
+		let wake: (() => void) | null = null;
+		let done = false;
+		let waiting = false;
+		let said = false;
+		const push = (e: AnswerEvent) => (queue.push(e), wake?.());
+		const unlisten = session.listen((u: SessionUpdate) => {
+			if (u.sessionUpdate === "agent_message_chunk") {
+				const c = (u as { content?: { type?: string; text?: string } }).content;
+				if (c?.type === "text" && c.text) push({ kind: "text", text: c.text });
+			} else if (u.sessionUpdate === "tool_call") {
+				const input = (u as { rawInput?: { plugin?: unknown } }).rawInput;
+				push({ kind: "tool", ...(typeof input?.plugin === "string" ? { plugin: input.plugin } : {}) });
+			}
+			// The agent summarizes the chat before it can answer.
+			const compacting = (u as { _meta?: { toolbelt?: { compacting?: unknown } } })._meta?.toolbelt?.compacting;
+			if (typeof compacting === "boolean") push({ kind: "catching-up", on: compacting });
+		});
+		const stop = () => session.stop();
+		o.signal.addEventListener("abort", stop);
+		const asked = this.o.ask(text).finally(() => {
+			done = true;
+			wake?.();
+		});
+		try {
+			for (;;) {
+				// ToolBelt may be waiting for the person to allow a change (the chat knows).
+				if (session.chat.waiting !== waiting) {
+					waiting = session.chat.waiting;
+					yield { kind: "waiting", on: waiting };
+				}
+				const next = queue.shift();
+				if (next) {
+					if (next.kind === "text") said = true;
+					yield next;
+					continue;
+				}
+				if (done || o.signal.aborted) break;
+				await Promise.race([new Promise<void>((r) => (wake = r)), sleep(300)]);
+				wake = null;
+			}
+			if (waiting) yield { kind: "waiting", on: false };
+		} finally {
+			unlisten();
+			o.signal.removeEventListener("abort", stop);
+		}
+		await asked;
+		// It couldn't answer (the agent didn't start, ToolBelt is out of reach): say why, since the
+		// person may not be looking at the screen.
+		if (!said && !o.signal.aborted && session.problem) yield { kind: "text", text: spokenProblem(session.problem.text) };
+	}
+
+	// ── enrollment ──
+	private async startEnrolling(session: string, ctx: Context) {
+		try {
+			const l = await this.load();
+			if (!l.encoder) throw new Error("The voice model for “Only answer me” isn't in this plugin's package.");
+			const detector = new l.turn.TurnDetector(await l.vad(), l.smart, { stopMs: 300, maxSilenceMs: 1200 });
+			this.enrolling = { session, clips: [], detector, chain: Promise.resolve(), saving: false };
+		} catch (e) {
+			ctx.toast((e as Error).message, "error");
+			ctx.voice.end(session);
+		}
+		this.o.changed();
+	}
+
+	private enrollAudio(pcm: Int16Array) {
+		const e = this.enrolling!;
+		const f = new Float32Array(pcm.length);
+		for (let i = 0; i < pcm.length; i++) f[i] = pcm[i]! / 32768;
+		e.chain = e.chain.then(async () => {
+			if (this.enrolling !== e || e.saving) return;
+			for (const ev of await e.detector.push(f)) {
+				// A sentence read: at least a second and a half of speech.
+				if (ev.kind !== "turn-end" || ev.speechMs < 1500) continue;
+				e.clips.push(ev.audio);
+				this.o.changed();
+				if (e.clips.length >= ENROLL_SENTENCES.length) return this.finishEnrolling(e);
+			}
+		});
+	}
+
+	private async finishEnrolling(e: Enrolling) {
+		e.saving = true;
+		this.o.changed();
+		const ctx = this.ctx!;
+		try {
+			const l = await this.load();
+			const vp = await l.speaker.enroll(l.encoder!, e.clips);
+			l.speaker.saveVoiceprint(this.o.dir, vp);
+			this.live?.engine?.setVoiceprint(Float32Array.from(vp.vector));
+			this.o.saveVoice({ ...this.o.settings(), onlyMe: true });
+			ctx.toast(vp.selfSimilarity < 0.6 ? "Your voice is saved, but the three sentences sounded quite different. Record again somewhere quieter if it misses you." : "Your voice is saved. The assistant answers only you now.", vp.selfSimilarity < 0.6 ? "default" : "success");
+		} catch (err) {
+			ctx.toast(`Couldn't save your voice: ${(err as Error).message}`, "error");
+		}
+		ctx.voice.end(e.session);
+		if (this.enrolling === e) this.enrolling = null;
+		this.o.changed();
+	}
+}
+
+/** Names speech-to-text should expect. */
+const VOCABULARY = "ToolBelt, OnTrack, Upkeep, Processes, Homebrew, npm, Bun, Tailscale, oMLX";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const fmt = (ms: number | null) => (ms === null ? "—" : `${Math.round(ms)} ms`);

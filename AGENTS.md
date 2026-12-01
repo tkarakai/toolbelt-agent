@@ -27,6 +27,9 @@ documents accurate when behavior or contracts change; write maintenance referenc
   plugin's data, and only ToolBelt's MCP server is offered to it. Keep it that way: permission
   requests for anything else are refused.
 - Never download code at runtime. Bundled adapters are pinned dependencies built into the archive.
+  Voice's models are fetched at build time from pinned sources and checked by SHA-256
+  (`scripts/voice-models.ts`); onnxruntime ships in `payload/voice`. Keep `src/voice/` free of the
+  chat, session and UI: it talks only through its messages, so it can move to its own plugin.
 - Keep the plugin id, the data schema and settings keys stable. Schema changes need a migration.
 - Run `bun run typecheck`, `bun test`, `bun run package` and `bun scripts/verify-package.ts`.
   Check the UI in ToolBelt's plugin development mode with a disposable profile. Live agent tests

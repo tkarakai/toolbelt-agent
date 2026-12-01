@@ -3,15 +3,16 @@
 // anything but ToolBelt's tools. Closing it (a new chat, other settings) stops the agent.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { AcpClient, AgentError, spawnTransport, type McpServer, type Modes, type PermissionOutcome, type PermissionRequest, type ToolCall, type Transport } from "./acp";
+import { AcpClient, AgentError, spawnTransport, type McpServer, type Modes, type PermissionOutcome, type PermissionRequest, type ToolCall, type Transport, type SessionUpdate } from "./acp";
 import type { Resolved } from "./agents";
 import type { Message } from "@toolbelt/sdk";
 import { APPROVAL_TOOLS, Chat, toolName } from "./chat";
+import { IDLE_SUMMARY_SHARE } from "./model-api/context";
 
 export type Status = "idle" | "starting" | "working";
 export type Problem = { text: string; install?: string; settings?: boolean };
 
-export const CLIENT = { name: "toolbelt-agent", title: "ToolBelt Agent", version: "0.5.0" };
+export const CLIENT = { name: "toolbelt-agent", title: "ToolBelt Assistant", version: "0.5.0" };
 
 /**
  * What the agent is told before the person's first question. It agrees with ToolBelt's own MCP
@@ -24,6 +25,12 @@ Answer from ToolBelt's screens with the \`toolbelt\` MCP tools: \`toolbelt_statu
 In plugins the person lets agents act on, \`read_screen\` lists each action and fillable form: \`run_action\` runs an action and \`fill_form\` fills a form, in your own copy of the screen. Changes ask the person in ToolBelt and wait up to a minute for their answer: make them only when the person asked for them or agreed, say what you are about to do, and never retry a refusal unless they ask. In other plugins access is read-only: describe what the person can do in ToolBelt rather than claiming to have done it.
 
 You have no other tools here: no files, no shell, no web. Keep answers short and concrete.`;
+
+/**
+ * What a spoken question carries for the agent (voice, `ui.voice`): the words were transcribed and
+ * the answer is read aloud, so it should be short and plain.
+ */
+export const SPOKEN = "(Said out loud and transcribed; your answer is read aloud. Answer in one to three short spoken sentences and lead with the answer. No Markdown, lists, tables, headings, code, links or emoji. Round numbers, and mention at most three items, then say how many more there are.)";
 
 /**
  * How long a ToolBelt call that may ask the person (\`APPROVAL_TOOLS\`) runs before it shows as
@@ -84,17 +91,35 @@ export class AgentSession {
 	/** Counts closes, so a prepare that something else overtook (a new chat, a saved one) gives up. */
 	private epoch = 0;
 
+	/** The Model API agent is summarizing the chat and the answer waits for it (`_meta.toolbelt.compacting`). */
+	compacting = false;
+	/**
+	 * How full the agent's context is, from its last answer (ACP's `usage_update`: tokens used of
+	 * the window); null until an answer reports it, and again once the chat is summarized.
+	 */
+	usage: Usage | null = null;
+	/** An idle summary is (most likely) being written: the context was past half when it was asked. */
+	summarizing = false;
+	/** Who else hears the session's updates (voice speaks the answer as it streams). */
+	private listeners = new Set<(update: SessionUpdate) => void>();
+
 	constructor(private readonly o: SessionOptions) {}
+
+	/** Hears every update of the conversation's session while subscribed; returns the unsubscribe. */
+	listen(fn: (update: SessionUpdate) => void): () => void {
+		this.listeners.add(fn);
+		return () => void this.listeners.delete(fn);
+	}
 
 	get busy() {
 		return this.status !== "idle";
 	}
 
-	/** Asks a question; the answer streams into the chat. */
-	async ask(text: string) {
+	/** Asks a question; the answer streams into the chat. `spoken`: it was said out loud (voice). */
+	async ask(text: string, o: { spoken?: boolean } = {}) {
 		if (this.busy || !text.trim()) return;
 		this.problem = null;
-		this.chat.user(text.trim());
+		this.chat.user(text.trim(), o.spoken);
 		this.status = "starting";
 		this.o.changed();
 		try {
@@ -105,7 +130,7 @@ export class AgentSession {
 			const intro = this.told ? [] : [{ type: "text", text: PREAMBLE }];
 			if (this.recap) intro.push({ type: "text", text: this.recap });
 			// Every message says when it was sent: a chat can be picked up again days later.
-			const prompt = [...intro, { type: "text", text: `${sentAt(this.o.now?.() ?? new Date())}\n\n${text.trim()}` }];
+			const prompt = [...intro, { type: "text", text: `${sentAt(this.o.now?.() ?? new Date())}\n\n${o.spoken ? `${SPOKEN}\n\n` : ""}${text.trim()}` }];
 			this.told = true;
 			this.recap = null;
 			this.unused = false;
@@ -117,6 +142,7 @@ export class AgentSession {
 			this.chat.settle();
 			this.problem ??= describe(e);
 		} finally {
+			this.compacting = false;
 			this.status = "idle";
 			this.o.changed();
 		}
@@ -171,6 +197,29 @@ export class AgentSession {
 		if (this.unused && !this.busy && !this.chat.messages.length) this.close();
 	}
 
+	/**
+	 * The person isn't waiting for anything: the Model API agent summarizes a long chat now and warms
+	 * its server's cache, instead of while the next question waits (`_toolbelt/idle`). Others ignore it.
+	 */
+	async idle(): Promise<void> {
+		if (this.agentId !== PREPARED_AGENT || this.busy || !this.client || !this.sessionId || this.unused) return;
+		const usage = this.usage;
+		if (usage && !usage.summarized && usage.used / usage.size >= IDLE_SUMMARY_SHARE) {
+			this.summarizing = true;
+			this.o.changed();
+		}
+		const r = await this.client.ext<{ summarized?: boolean; ms?: number; warmed?: boolean; tokens?: number }>("_toolbelt/idle", { sessionId: this.sessionId }).catch((e) => (this.o.log?.(`idle: ${(e as Error).message}`), null));
+		if (r?.summarized) {
+			this.o.log?.(`summarized the chat (${r.tokens} tokens) in ${((r.ms ?? 0) / 1000).toFixed(1)} s${r.warmed ? ", cache warmed" : ""}`);
+			// How full it is now is known again after the next answer.
+			if (this.usage) this.usage = { used: 0, size: this.usage.size, summarized: true };
+		}
+		if (this.summarizing || r?.summarized) {
+			this.summarizing = false;
+			this.o.changed();
+		}
+	}
+
 	/** Stops the answer being written. */
 	stop() {
 		if (this.client && this.sessionId && this.status === "working") this.client.cancel(this.sessionId);
@@ -198,6 +247,8 @@ export class AgentSession {
 
 	close() {
 		this.epoch++;
+		this.usage = null;
+		this.summarizing = false;
 		if (this.unused && this.sessionId && this.agentId) this.o.discarded?.(this.agentId, this.sessionId);
 		this.unused = false;
 		this.client?.close();
@@ -254,6 +305,17 @@ export class AgentSession {
 			update: (sessionId, update) => {
 				if (this.loading || sessionId !== this.sessionId) return;
 				if (this.chat.apply(update)) this.o.changed();
+				const compacting = (update as { _meta?: { toolbelt?: { compacting?: unknown } } })._meta?.toolbelt?.compacting;
+				if (typeof compacting === "boolean" && compacting !== this.compacting) {
+					this.compacting = compacting;
+					this.o.changed();
+				}
+				const usage = usageOf(update);
+				if (usage) {
+					this.usage = usage;
+					this.o.changed();
+				}
+				for (const listen of this.listeners) listen(update);
 				if (update.sessionUpdate !== "tool_call") return;
 				const call = update as unknown as ToolCall;
 				if (APPROVAL_TOOLS.has(toolName(call))) this.waitFor(call.toolCallId);
@@ -273,7 +335,7 @@ export class AgentSession {
 			client.close();
 			return null;
 		}
-		if (hello.protocolVersion !== 1) throw new Error(`${agent.name} speaks ACP ${hello.protocolVersion}; ToolBelt Agent speaks ACP 1.`);
+		if (hello.protocolVersion !== 1) throw new Error(`${agent.name} speaks ACP ${hello.protocolVersion}; ToolBelt Assistant speaks ACP 1.`);
 		const meta = agent.id === "claude" ? CLAUDE_ISOLATION : undefined;
 		const key = this.o.agentKey?.() ?? null;
 		// The same agent can reopen its own session when it offers that; others get a recap.
@@ -344,7 +406,7 @@ export class AgentSession {
 			this.problem = { text: "Agents can't reach ToolBelt yet: turn on Settings → Agents → “Let agents use ToolBelt”." };
 			throw new Error(this.problem.text);
 		}
-		return { name: "toolbelt", command: command[0], args: [...command.slice(1), "mcp", "--client", `Agent · ${agentName}`], env: [] };
+		return { name: "toolbelt", command: command[0], args: [...command.slice(1), "mcp", "--client", `Assistant via ${agentName}`], env: [] };
 	}
 
 	/** Only ToolBelt's own tools may run; ToolBelt then applies its own access levels and grants. */
@@ -356,6 +418,16 @@ export class AgentSession {
 		this.o.changed();
 		return reject ? { outcome: "selected", optionId: reject.optionId } : { outcome: "cancelled" };
 	}
+}
+
+/** How full the context is: `used` tokens of `size`; `summarized`: just summarized, `used` unknown until the next answer. */
+export type Usage = { used: number; size: number; summarized?: boolean };
+
+/** ACP's `usage_update` (`used` tokens of a `size`-token context), when it's well formed. */
+export function usageOf(update: SessionUpdate): Usage | null {
+	if (update.sessionUpdate !== "usage_update") return null;
+	const { used, size } = update as { used?: unknown; size?: unknown };
+	return typeof used === "number" && typeof size === "number" && used >= 0 && size > 0 ? { used, size } : null;
 }
 
 /** When a message was sent, for the agent: "(Sent Thursday, November 27, 2026 at 2:03 PM, Europe/Budapest.)" */

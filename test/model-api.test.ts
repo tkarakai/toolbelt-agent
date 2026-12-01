@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { autoApi, destination, ENV, extraFields, isLocal, listModels, pingModel, preset, readConfig, sameModel, substitution } from "../src/model-api/config";
+import { autoApi, destination, ENV, extraFields, fitContext, isLocal, listModels, pingModel, preset, readConfig, sameModel, substitution } from "../src/model-api/config";
 import { piModel, serverFetch } from "../src/model-api/models";
 import { ModelApiServer } from "../src/model-api/server";
 import { sweepUnusedSessions } from "../src/session";
@@ -79,10 +79,24 @@ describe("settings", () => {
 	test("lists the server's models", async () => {
 		const fake = fakeModelServer();
 		cleanup.push(fake.stop);
-		expect(await listModels({ url: fake.url, api: "chat", key: "k" })).toEqual([{ id: "small", context: 65536 }, { id: "big" }]);
+		expect(await listModels({ url: fake.url, api: "chat", key: "k" })).toEqual([{ id: "small", context: 65536 }, { id: "big" }, { id: "mlx-community/tiny-4bit", context: 8192 }]);
 		expect(fake.seen[0]!.headers.authorization).toBe("Bearer k");
 		await listModels({ url: fake.url, api: "messages", key: "k" });
 		expect(fake.seen[1]!.headers["x-api-key"]).toBe("k");
+	});
+
+	test("works with the server's context window when it's smaller than the preset's, unless one is set", async () => {
+		const fake = fakeModelServer();
+		cleanup.push(fake.stop);
+		const fit = (model: string, env: Record<string, string> = {}) => fitContext(readConfig({ [ENV.preset]: "omlx", [ENV.url]: fake.url, [ENV.model]: model, ...env }));
+		expect(await fit("tiny-4bit")).toBe(8192); // max_model_len, under the server's longer name
+		expect(await fit("small")).toBe(32_768); // 64k on the server: the preset's 32k
+		expect(await fit("big")).toBe(32_768); // no window reported
+		expect(await fit("tiny-4bit", { [ENV.context]: "16384" })).toBe(16_384); // the person's choice
+		const seen = fake.seen.length;
+		expect(await fit("tiny-4bit", { [ENV.context]: "16384" })).toBe(16_384);
+		expect(fake.seen.length).toBe(seen); // without asking the server
+		expect(await fitContext(readConfig({ [ENV.preset]: "omlx", [ENV.url]: "http://127.0.0.1:9/v1", [ENV.model]: "tiny-4bit" }))).toBe(32_768); // unreachable
 	});
 });
 
@@ -157,7 +171,7 @@ describe.each([
 		const calls: { name: string; args: unknown }[] = [];
 		const c = client(env(fake.url, { [ENV.api]: api }), calls);
 		const hello = await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
-		expect(hello).toMatchObject({ protocolVersion: 1, agentInfo: { name: "toolbelt-model-api", title: "Model API" }, agentCapabilities: { loadSession: false } });
+		expect(hello).toMatchObject({ protocolVersion: 1, agentInfo: { name: "toolbelt-model-api", title: "Direct" }, agentCapabilities: { loadSession: false } });
 		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
 		const result = await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "What's due today?" }] });
 		expect(result).toEqual({ stopReason: "end_turn" });
@@ -169,6 +183,11 @@ describe.each([
 		expect(updates.find((u) => u.sessionUpdate === "tool_call_update")).toMatchObject({ toolCallId: tool.toolCallId, status: "completed" });
 		const answer = updates.filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => u.content.text).join("");
 		expect(answer).toBe("You have 2 tasks due today.");
+		// How full the context is, after each request (ACP's usage_update).
+		const usage = updates.filter((u) => u.sessionUpdate === "usage_update");
+		expect(usage.length).toBeGreaterThan(0);
+		expect(usage.at(-1).used).toBeGreaterThan(0);
+		expect(usage.at(-1).size).toBeGreaterThan(usage.at(-1).used);
 
 		const requests = fake.seen.filter((s) => s.path === path);
 		expect(requests).toHaveLength(2);
@@ -208,6 +227,18 @@ describe("conversations", () => {
 		expect(JSON.stringify(a.messages[0])).not.toMatch(/\b20\d\d\b/); // no date in it
 	});
 
+	test("the person's extra instructions follow ToolBelt's", async () => {
+		const fake = fakeModelServer({ noTools: true });
+		cleanup.push(fake.stop);
+		const c = client(env(fake.url, { [ENV.instructions]: "Answer in one sentence." }));
+		await c.request("initialize", { protocolVersion: 1 });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+		const system = JSON.stringify(fake.seen.find((s) => s.path === "/v1/chat/completions")!.body.messages[0]);
+		expect(system).toContain("Answer in one sentence.");
+		expect(system.indexOf("Read a screen before answering")).toBeLessThan(system.indexOf("Answer in one sentence."));
+	});
+
 	test.each([
 		["chat", "/v1/chat/completions"],
 		["messages", "/v1/messages"],
@@ -219,7 +250,7 @@ describe("conversations", () => {
 		await c.request("initialize", { protocolVersion: 1 });
 		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
 		await expect(c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "What's due?" }] })).rejects.toThrow(
-			'LM Studio answered with "lfm3-1.7b-mlx@8bit" instead of "qwen3.5-4b-mlx": it doesn\'t have that model, or couldn\'t load it. Choose one of its models in the Model API settings, or turn on just-in-time loading',
+			'LM Studio answered with "lfm3-1.7b-mlx@8bit" instead of "qwen3.5-4b-mlx": it doesn\'t have that model, or couldn\'t load it. Choose one of its models in the Direct settings, or turn on just-in-time loading',
 		);
 		expect(calls).toEqual([]);
 		expect(c.updates().some((u) => u.sessionUpdate === "agent_message_chunk")).toBe(false);
@@ -399,4 +430,18 @@ test("ToolBelt's progress while a call waits for the person's approval is relaye
 		["tool_call_update", "in_progress", "Waiting for your approval in ToolBelt"],
 		["tool_call_update", "completed", undefined],
 	]);
+});
+
+test("no summaries in the background: idle ones instead, with the threshold as a safety net", async () => {
+	const { compactionSettings, oneToken } = await import("../src/model-api/agent");
+	expect(compactionSettings(32_768)).toEqual({ enabled: true, reserveTokens: 8192, keepRecentTokens: 4096, backgroundTokens: 0 });
+	expect(compactionSettings(200_000).reserveTokens).toBe(16_384);
+	// A warm-up asks for one token, in each API's own field.
+	expect(oneToken("openai-completions", { model: "m", max_tokens: 4096 })).toEqual({ model: "m", max_tokens: 1 });
+	expect(oneToken("openai-completions", { max_completion_tokens: 4096 })).toEqual({ max_completion_tokens: 1 });
+	expect(oneToken("anthropic-messages", { max_tokens: 4096 })).toEqual({ max_tokens: 1 });
+	expect(oneToken("openai-responses", {})).toEqual({ max_output_tokens: 16 });
+	const { warmUp } = await import("../src/model-api/agent");
+	const messages = [{ role: "system" }, { role: "user", content: "Q" }, { role: "assistant", content: "A" }, { role: "user", content: "(warm-up)" }];
+	expect(warmUp("openai-completions", { messages, max_tokens: 300 })).toEqual({ messages: messages.slice(0, -1), max_tokens: 1 });
 });

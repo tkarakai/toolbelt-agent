@@ -16,7 +16,7 @@ try {
 } catch {
 	// A settings problem: session/new reports it. Until then nothing may be fetched.
 	globalThis.fetch = (async () => {
-		throw new Error("The Model API agent's settings are incomplete.");
+		throw new Error("The Direct agent's settings are incomplete.");
 	}) as unknown as typeof fetch;
 }
 

@@ -1,6 +1,7 @@
-# Toolbelt Agent
+# Toolbelt Assistant
 
-Ask an AI agent about your tools from inside [Toolbelt](https://github.com/tkarakai/toolbelt): a
+The Assistant plugin (id `agent`; this repository keeps the name `toolbelt-agent`). Ask an AI
+assistant about your tools from inside [Toolbelt](https://github.com/tkarakai/toolbelt): a
 floating ask bar that grows into a chat over whatever screen you're on. The agent reads your
 Toolbelt screens through Toolbelt's own MCP server and, when you allow it, shows you what it found
 and acts in the plugins you let agents act on.
@@ -13,15 +14,16 @@ behind it, so you keep working while you talk to the agent.
 
 1. In Toolbelt's plugin manager, enter `tkarakai/toolbelt-agent`, review the release and publisher,
    and approve execution. Plugin code runs with your user privileges; process isolation is not a
-   security sandbox. Requires Toolbelt 0.10.0 or later.
+   security sandbox. Requires Toolbelt 0.10.0 or later on an Apple silicon Mac (talking to it needs
+   0.13.0).
 2. Turn on **Settings → Agents → Let agents use ToolBelt**, and choose there which plugins agents
    may read and which they may act on.
-3. Press **⌘K** (or click **Agent** at the bottom of the sidebar). The first time, the window opens
+3. Press **⌘K** (or click **Assistant** at the bottom of the sidebar). The first time, the window opens
    on its list of agents: pick one and **Use** it:
 
    | Agent | Install its ACP mode | Log in |
    | --- | --- | --- |
-   | Model API | built in: choose a server (oMLX, Ollama, OpenRouter, OpenAI…) and a model | the server's API key, if it has one (kept in your Mac's Keychain) |
+   | Direct | built in: choose a server (oMLX, Ollama, OpenRouter, OpenAI…) and a model | the server's API key, if it has one (kept in your Mac's Keychain) |
    | Claude Code | `npm install -g @agentclientprotocol/claude-agent-acp` | run `claude` once and log in |
    | Codex | `npm install -g @agentclientprotocol/codex-acp` | `codex login` |
    | Gemini CLI | `npm install -g @google/gemini-cli` (ACP mode is `gemini --acp`) | run `gemini` once |
@@ -29,10 +31,10 @@ behind it, so you keep working while you talk to the agent.
 
    Each agent keeps its own setup, so you can switch between them from the gear button. Toolbelt
    switches only once the new agent has started; if it doesn't, you keep the one you had. **Test**
-   starts an agent and connects it to Toolbelt (Model API also asks the model one small question
+   starts an agent and connects it to Toolbelt (Direct also asks the model one small question
    with a tool). Claude Code's setup takes environment variables, to use a local model instead of
    your login; secret ones are kept in the Keychain. [docs/local-models.md](docs/local-models.md)
-   covers Model API and local models: setups, server settings and what to expect; other agents
+   covers Direct and local models: setups, server settings and what to expect; other agents
    (add as many custom ACP agents as you like): [docs/other-agents.md](docs/other-agents.md).
 4. Ask. The bar grows into a chat. The agent reads screens on its own; the first time it wants to
    change what you see (say, filter OnTrack to overdue tasks), Toolbelt asks you, and its "Shown by"
@@ -46,6 +48,18 @@ settings. Chats are saved on this Mac (for 30 days since last used, unless you c
 pin them); open one to continue it, or pick a recent one under **Continue** in the ask bar. Click its sidebar
 item or press ⌘K to bring it back where it was; when it's in front, the same minimizes it. The
 item spins while the agent works and shows a dot when it answers while minimized.
+
+### Talking to it
+
+With ToolBelt 0.13.0 or newer, the gear's **Voice** page turns on talking: a microphone shows
+beside the box (and ⌘⇧K starts a conversation from anywhere in ToolBelt). Speak; the box becomes a
+strip that shows what it heard and what it's doing, your question lands in the chat, and the answer
+is spoken as it streams. Talk over it to interrupt, **Mute** to pause the microphone, tap **End** or
+press Esc to stop. **Voice only** keeps the window small while you talk, so you watch your screens
+change instead of the chat. Speech runs on
+the Direct's model server (oMLX with Parakeet and Kokoro; see [docs/local-models.md](docs/local-models.md#voice)),
+with any agent in use. **Only answer me** records three sentences so it answers only your voice. Voice
+is off by default and loads nothing until you start talking.
 
 ## What the agent can do
 

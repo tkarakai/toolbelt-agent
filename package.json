@@ -10,13 +10,15 @@
     "build": "bun scripts/build.ts",
     "package": "bun scripts/package.ts",
     "release:plugin": "bun run --bun toolbelt-release plugin",
-    "release:plugin:retry": "bun run --bun toolbelt-release plugin:retry"
+    "release:plugin:retry": "bun run --bun toolbelt-release plugin:retry",
+    "voice:models": "bun scripts/voice-models.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.6.1",
     "@earendil-works/pi-ai": "1.6.1",
     "@earendil-works/pi-durable": "1.6.1",
-    "@toolbelt/sdk": "https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.7.0/toolbelt-sdk-0.7.0.tgz"
+    "@toolbelt/sdk": "https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.9.0/toolbelt-sdk-0.9.0.tgz",
+    "onnxruntime-node": "1.31.1"
   },
   "devDependencies": {
     "@types/bun": "1.4.4",

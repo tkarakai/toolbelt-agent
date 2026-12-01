@@ -1,17 +1,21 @@
 // The conversation as the floating window shows it: the person's questions, the agent's answers
-// as they stream in, and its tool calls as compact rows. Pure: it only turns ACP session updates
-// into `Message`s.
-import type { Message } from "@toolbelt/sdk";
+// as they stream in, its thoughts, and its tool calls with their state and when they started.
+// Pure: it only turns ACP session updates into `Message`s. (A ToolBelt without
+// `ui.conversation-steps` gets them without thoughts or tool status: `ui.ts`.)
+import type { Message, ToolStatus } from "@toolbelt/sdk";
 import type { SessionUpdate, ToolCall } from "./acp";
 
-/** Messages sent in full; older ones are summarized, so long chats stay small to render. */
-export const VISIBLE_MESSAGES = 80;
+/**
+ * The person's messages and the agent's answers shown at first, and how many more each "Show
+ * earlier" adds: the steps between them don't count. Long chats stay small to render.
+ */
+export const VISIBLE_TURNS = 40;
 const DETAIL_LIMIT = 4000;
 
 /** What a tool call shows while ToolBelt waits for the person to answer its approval dialog. */
 export const WAITING = "Waiting for your approval in ToolBelt";
-/** ToolBelt's tools that may ask the person first (a change, or something outside ToolBelt). */
-export const APPROVAL_TOOLS = new Set(["run_action", "fill_form"]);
+/** ToolBelt's tools that may ask the person first (a change, something outside ToolBelt, or showing a screen without a grant). */
+export const APPROVAL_TOOLS = new Set(["run_action", "fill_form", "show_screen"]);
 
 /** The waiting message an update relays from ToolBelt's MCP progress (`_meta.toolbelt.progress`), if any. */
 function progressOf(update: unknown): string | null {
@@ -32,10 +36,36 @@ export class Chat {
 	private tools = new Map<string, { message: Message; call: ToolCall; waiting?: string }>();
 	/** The answer being streamed, if any. */
 	private answer: Message | null = null;
+	/** The thought being streamed, if any. */
+	private thought: Message | null = null;
 
-	user(text: string) {
+	/** The person's question; `spoken` when they said it out loud (voice). */
+	user(text: string, spoken = false) {
 		this.answer = null;
-		this.messages.push({ role: "user", author: "You", text, at: Date.now() });
+		this.messages.push({ role: "user", author: spoken ? "You · spoken" : "You", text, at: Date.now() });
+	}
+
+	/**
+	 * An answer the person cut short by talking over it (voice): it keeps what they heard, marked
+	 * as interrupted. The agent keeps its full answer in its own history.
+	 */
+	cut(spoken: string) {
+		const last = [...this.messages].reverse().find((m) => m.role === "assistant" || m.role === "user");
+		if (!last || last.role !== "assistant") return;
+		this.answer = null;
+		last.text = spoken.trim() ? `${spoken.trim()} … *(interrupted)*` : "*(interrupted before it spoke)*";
+	}
+
+	/** Takes back the person's last question and what followed it (voice: they carried on, so it's asked again whole). */
+	retract() {
+		let at = -1;
+		for (let i = this.messages.length - 1; i >= 0; i--) if (this.messages[i]!.role === "user") {
+			at = i;
+			break;
+		}
+		if (at < 0) return;
+		this.messages.splice(at);
+		this.answer = null;
 	}
 
 	system(text: string) {
@@ -49,6 +79,7 @@ export class Chat {
 			case "agent_message_chunk": {
 				const text = textOf((update as { content?: unknown }).content);
 				if (!text) return false;
+				this.thought = null;
 				if (!this.answer) {
 					this.answer = { role: "assistant", text: "", at: Date.now() };
 					this.messages.push(this.answer);
@@ -56,11 +87,23 @@ export class Chat {
 				this.answer.text += text;
 				return true;
 			}
+			case "agent_thought_chunk": {
+				const text = textOf((update as { content?: unknown }).content);
+				if (!text) return false;
+				this.answer = null;
+				if (!this.thought) {
+					this.thought = { role: "thought", text: "", at: Date.now() };
+					this.messages.push(this.thought);
+				}
+				this.thought.text += text;
+				return true;
+			}
 			case "tool_call": {
 				const call = update as unknown as ToolCall;
 				this.answer = null;
+				this.thought = null;
 				const waiting = progressOf(update) ?? undefined;
-				const message: Message = { role: "tool", text: summary(call, waiting), tool: { name: toolName(call), ...detail(call) } };
+				const message: Message = { role: "tool", text: summary(call, waiting), at: Date.now(), tool: { name: toolName(call), ...detail(call), status: statusOf(call, waiting) } };
 				this.tools.set(call.toolCallId, { message, call: { ...call }, ...(waiting ? { waiting } : {}) });
 				this.messages.push(message);
 				return true;
@@ -72,21 +115,23 @@ export class Chat {
 				known.call = { ...known.call, ...strip(call) };
 				known.waiting = settled(known.call) ? undefined : (progressOf(update) ?? known.waiting);
 				known.message.text = summary(known.call, known.waiting);
-				known.message.tool = { name: toolName(known.call), ...detail(known.call) };
+				known.message.tool = { name: toolName(known.call), ...detail(known.call), status: statusOf(known.call, known.waiting) };
 				return true;
 			}
 			default:
-				return false; // thoughts, plans, usage: not shown
+				return false; // plans, usage: not shown
 		}
 	}
 
 	/** The answer is complete: the next chunk starts a new message. Nothing waits any more. */
 	settle() {
 		this.answer = null;
+		this.thought = null;
 		for (const known of this.tools.values()) {
 			if (!known.waiting) continue;
 			known.waiting = undefined;
 			known.message.text = summary(known.call);
+			known.message.tool = { ...known.message.tool!, status: statusOf(known.call) };
 		}
 	}
 
@@ -100,6 +145,7 @@ export class Chat {
 		if (!known || known.waiting || settled(known.call) || !APPROVAL_TOOLS.has(toolName(known.call))) return false;
 		known.waiting = WAITING;
 		known.message.text = summary(known.call, known.waiting);
+		known.message.tool = { ...known.message.tool!, status: "waiting" };
 		return true;
 	}
 
@@ -109,12 +155,17 @@ export class Chat {
 		return false;
 	}
 
-	/** What to render: the most recent messages, with a note for the rest. */
-	visible(): Message[] {
+	/**
+	 * What to render: the last `turns` messages from the person or the agent, with the steps
+	 * between them, and how many such messages come before (`hidden`).
+	 */
+	visible(turns = VISIBLE_TURNS): { messages: Message[]; hidden: number } {
 		const copy = (m: Message): Message => ({ ...m, ...(m.tool ? { tool: { ...m.tool } } : {}) });
-		if (this.messages.length <= VISIBLE_MESSAGES) return this.messages.map(copy);
-		const hidden = this.messages.length - VISIBLE_MESSAGES;
-		return [{ role: "system", text: `${hidden} earlier message${hidden === 1 ? "" : "s"} not shown` }, ...this.messages.slice(-VISIBLE_MESSAGES).map(copy)];
+		const isTurn = (m: Message) => m.role === "user" || m.role === "assistant";
+		let from = this.messages.length;
+		for (let seen = 0; from > 0 && seen < turns; ) if (isTurn(this.messages[--from]!)) seen++;
+		const hidden = this.messages.slice(0, from).filter(isTurn).length;
+		return { messages: (hidden ? this.messages.slice(from) : this.messages).map(copy), hidden };
 	}
 
 	/** The last thing the agent said, for the ask bar's one-line summary. */
@@ -167,10 +218,28 @@ export function toolName(call: Partial<ToolCall>): string {
 
 const settled = (call: Partial<ToolCall>) => call.status === "completed" || call.status === "failed";
 
+/** A call's state for the chat: waiting for the person's approval, running, done or failed. */
+function statusOf(call: Partial<ToolCall>, waiting?: string): ToolStatus {
+	if (call.status === "failed") return "failed";
+	if (call.status === "completed") return "done";
+	return waiting ? "waiting" : "running";
+}
+
+/** What a ToolBelt call was about, from its input: "ontrack · today", "overdue roofer". */
+const ABOUT = ["plugin", "screen", "query", "action", "form"];
+function about(call: Partial<ToolCall>): string {
+	const input = call.rawInput;
+	if (!input || typeof input !== "object") return "";
+	const values = ABOUT.map((k) => (input as Record<string, unknown>)[k]).filter((v): v is string => typeof v === "string" && !!v.trim());
+	return values.join(" · ").slice(0, 120);
+}
+
 function summary(call: Partial<ToolCall>, waiting?: string): string {
 	const parts: string[] = [];
 	const title = call.title && call.title !== call.name ? call.title.replace(/^mcp__toolbelt__/, "") : "";
-	if (title && title !== toolName(call)) parts.push(title);
+	const hint = about(call);
+	if (hint) parts.push(hint);
+	else if (title && title !== toolName(call)) parts.push(title);
 	if (call.status === "failed") parts.push("failed");
 	else if (call.status === "completed") parts.push("done");
 	else parts.push(waiting ? `${waiting.replace(/[.…]+$/, "")}…` : "running…");

@@ -81,14 +81,18 @@ describe("declarations", () => {
 			agent: { effect: "view" },
 			"model-api": { effect: "view" },
 			"model-api-advanced": { effect: "view" },
+			voice: { effect: "write" },
+			"voice-only": { effect: "write" },
 		});
+		expect(effect("voice-heard")).toBe("external");
+		expect(effect("voice-forget")).toBe("destructive");
 	});
 });
 
 describe("every page renders with declared ids, and events answer", () => {
 	test("a recent chat opens as the chat panel", async () => {
 		expect(await host.event("floating", "thread:chattwo2")).toMatchObject({ handled: true });
-		expect(tree()).toMatchObject({ mode: "panel", subtitle: "Fake" });
+		expect(tree()).toMatchObject({ mode: "panel", subtitle: "via Fake" });
 		expect(JSON.stringify(tree())).toContain("Answer 2");
 		expect(await host.event("floating", "collapse")).toMatchObject({ handled: true });
 		expect(tree().mode).toBe("bar");
@@ -120,7 +124,7 @@ describe("every page renders with declared ids, and events answer", () => {
 
 	test("the agents list and each kind of agent page", async () => {
 		expect(await host.event("floating", "settings")).toMatchObject({ handled: true });
-		expect(tree().subtitle).toBe("Agent settings");
+		expect(tree().subtitle).toBe("Assistant settings");
 		expect(await host.event("floating", "field", { form: "conversations", field: "recent", value: true })).toMatchObject({ handled: true });
 		for (const item of ["custom:1", "claude", "codex", "model-api", "add"]) {
 			expect(await host.event("floating", "open-agent", { list: "agents", item })).toMatchObject({ handled: true });

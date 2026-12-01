@@ -3,11 +3,12 @@
 // as they happen, in ACP's `session/update` shapes.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
-import { createRegistry, defineExtension, defineTool, Harness, LiveDoc, MemoryStorage, section, type Conversation } from "@earendil-works/pi-durable";
+import { CompactionTask, createRegistry, defineExtension, defineTool, GenerationTask, Harness, hook, LiveDoc, MemoryStorage, section, type Conversation } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { substitution, type Config } from "./config";
+import { fitContext, isLocal, substitution, type Config } from "./config";
+import { IDLE_SUMMARY_SHARE, pruneStaleReads, reserveTokens, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
 import { McpClient, type McpTool, type McpTransport } from "./mcp";
 import { piProvider, PROVIDER } from "./models";
 
@@ -42,12 +43,26 @@ type Chat = {
 	calls: number;
 	/** Why the answer being written was stopped: another model answered. Nothing more of it is shown. */
 	substituted: string | null;
+	/** The size of the last request, in tokens (its usage): what an idle summary is decided on. */
+	tokens: number;
+	/** A summary the answer waits for is being written (reported as `_meta.toolbelt.compacting`). */
+	compacting: boolean;
+	/** An idle summary (and the warm-up after it) in progress. */
+	idling: Promise<IdleResult> | null;
 };
+
+/** What an idle check did: summarized the chat (how long it took), and warmed the server's cache after. */
+export type IdleResult = { summarized: boolean; ms?: number; warmed?: boolean; tokens: number };
 
 export class ModelApiAgent {
 	private chats = new Map<string, Chat>();
+	/** Throwaway forks warming the server's prompt cache: their one request asks for a single token. */
+	private warming = new Set<string>();
 
-	constructor(private readonly config: Config, private readonly o: { version: string; log?: (line: string) => void }) {}
+	/** The context size, once the server's window for the model is known (`fitContext`). */
+	private fitted: Promise<void> | null = null;
+
+	constructor(private config: Config, private readonly o: { version: string; log?: (line: string) => void }) {}
 
 	async newSession(mcp: McpStarter): Promise<string> {
 		const id = crypto.randomUUID();
@@ -67,6 +82,7 @@ export class ModelApiAgent {
 		const history: Update[] = [];
 		for (const e of page.items as unknown as Entry[]) {
 			chat.seen.add(e.id);
+			this.usage(chat, e);
 			for (const m of e.model ?? []) {
 				const content = typeof m.content === "string" ? [{ type: "text", text: m.content }] : ((m.content ?? []) as Content[]);
 				const text = textOf(content);
@@ -134,6 +150,80 @@ export class ModelApiAgent {
 		return { ok: false, reason: "tools", text: `${c.model} answered without calling a tool, so it would answer without reading ToolBelt.`, ms };
 	}
 
+	/**
+	 * The person isn't waiting for anything (the plugin says so after an answer, and after a spoken
+	 * one has finished playing): above `IDLE_SUMMARY_SHARE` of the context, summarize the chat now,
+	 * then warm the server's cache with the new prompt, so neither happens while they wait.
+	 */
+	async idle(id: string): Promise<IdleResult> {
+		const chat = this.chats.get(id);
+		if (!chat) throw new Error("Unknown chat.");
+		if (chat.idling) return chat.idling;
+		if (chat.report || chat.tokens < IDLE_SUMMARY_SHARE * this.config.context) return { summarized: false, tokens: chat.tokens };
+		const tokens = chat.tokens;
+		chat.idling = (async (): Promise<IdleResult> => {
+			const started = Date.now();
+			const task = await chat.root.compact(undefined, context);
+			const { outcome } = (await chat.harness.waitForTask(task, context)).state as { outcome: { status: string; result?: { submissionId?: string } } };
+			if (outcome.status !== "completed" || outcome.result?.submissionId === undefined) return { summarized: false, tokens };
+			const placed = await (await chat.harness.submission(outcome.result.submissionId as never, context))?.wait(context);
+			if (placed?.status !== "done") return { summarized: false, tokens };
+			chat.tokens = 0; // known again after the next answer
+			const ms = Date.now() - started;
+			this.o.log?.(`summarized an idle chat of ${tokens} tokens in ${(ms / 1000).toFixed(1)} s`);
+			// A question asked meanwhile already used (and cached) the new prompt.
+			const warmed = !chat.report && isLocal(this.config.url) ? await this.warm(chat).catch((e) => (this.o.log?.(`warm-up failed: ${(e as Error).message}`), false)) : false;
+			return { summarized: true, ms, warmed, tokens };
+		})().finally(() => (chat.idling = null));
+		return chat.idling;
+	}
+
+	/**
+	 * One request that asks for a single token over the chat's context as it now stands, from a
+	 * throwaway fork (it starts with exactly that context; its own message is left out of the request,
+	 * see `warmUp`): the server caches the prompt, so the next question, which extends it, doesn't
+	 * wait for it. The fork is never shown or reopened.
+	 */
+	private async warm(chat: Chat): Promise<boolean> {
+		const last = (await chat.root.entries({ order: "descending" } as never, 1, undefined, context)).items[0] as unknown as Entry | undefined;
+		if (!last) return false;
+		const fork = await chat.root.fork(last.id as never, { ownership: { kind: "ownerless" } } as never, context);
+		this.warming.add(String(fork.id));
+		try {
+			const submission = await fork.submit({ type: "input", content: "(Checking the connection: reply OK.)" }, context);
+			await Promise.race([submission.wait(context), new Promise((r) => setTimeout(r, 120_000))]);
+			return true;
+		} finally {
+			this.warming.delete(String(fork.id));
+		}
+	}
+
+	/**
+	 * The chat's summary, written from its leaner transcript (superseded screen reads left out) and
+	 * kept short, by the summary model when one is set. Undefined lets pi-durable write its own.
+	 */
+	private async summarize(messages: readonly import("@earendil-works/pi-ai").Message[], signal?: AbortSignal): Promise<string | undefined> {
+		const c = this.config;
+		const target = { ...c, model: c.summaryModel || c.model };
+		const models = createModels();
+		models.setProvider(piProvider(target));
+		const model = models.getModel(PROVIDER, target.model);
+		if (!model) return undefined;
+		const started = Date.now();
+		const answer = await models.completeSimple(
+			model,
+			{ systemPrompt: SUMMARY_PROMPT, messages: [{ role: "user", content: transcript(pruneStaleReads(messages)), timestamp: started }] },
+			{ maxTokens: SUMMARY_TOKENS, ...(signal ? { signal } : {}), ...(c.thinking === "off" ? {} : { reasoning: "low" }) } as never,
+		);
+		const text = ((answer.content ?? []) as Content[]).filter((x) => x.type === "text").map((x) => x.text ?? "").join("").trim();
+		if (answer.stopReason === "error" || answer.stopReason === "aborted" || !text) {
+			this.o.log?.(`couldn't write the summary with ${target.model}: ${(answer as { errorMessage?: string }).errorMessage ?? "no text"}`);
+			return undefined;
+		}
+		this.o.log?.(`wrote a summary with ${target.model} in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+		return text;
+	}
+
 	async cancel(id: string) {
 		const chat = this.chats.get(id);
 		if (chat?.report) await chat.root.abort(context).catch(() => {});
@@ -149,6 +239,11 @@ export class ModelApiAgent {
 	}
 
 	private async open(id: string, start: McpStarter, fresh: boolean) {
+		this.fitted ??= fitContext(this.config).then((context) => {
+			if (context !== this.config.context) this.o.log?.(`context: ${context} tokens (the server's window for ${this.config.model})`);
+			this.config = { ...this.config, context };
+		});
+		await this.fitted;
 		const c = this.config;
 		const mcp = new McpClient(start());
 		try {
@@ -158,15 +253,35 @@ export class ModelApiAgent {
 			throw new Error(`Couldn't reach ToolBelt: ${(e as Error).message}`);
 		}
 		const tools = await mcp.tools();
-		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, substituted: null } as unknown as Chat;
+		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, substituted: null, tokens: 0, compacting: false, idling: null } as unknown as Chat;
 		// The same for every chat, so the server's prompt cache serves it to each new chat too. The
 		// time isn't here: every message says when it was sent (the plugin's `sentAt`).
 		const sections = [
 			section("toolbelt", () => mcp.instructions || "ToolBelt's tools read what the person's ToolBelt plugins show, and act where the person lets agents act, asking them first."),
-			...(c.instructions ? [section("instructions", () => c.instructions)] : []),
+			// Not "instructions": pi-durable keeps that key for an agent's own and refuses the extension.
+			...(c.instructions ? [section("person", () => c.instructions)] : []),
 		];
 		const registry = createRegistry();
-		registry.install(defineExtension({ name: "toolbelt", tools: tools.map((t) => this.tool(chat, t)), sections }));
+		const hooks = [
+			// Requests leave out screen reads a later read of the same screen replaced.
+			hook(GenerationTask, {
+				beforeRequest: (request) => {
+					const messages = pruneStaleReads(request.messages);
+					return messages === request.messages ? undefined : { messages };
+				},
+				// A warm-up fork's request: the conversation as it stands, for one token.
+				beforeProviderRequest: (request, api) => (this.warming.has(String(api.conversationId)) ? { payload: warmUp(request.model.api, request.payload) } : undefined),
+			}),
+			hook(CompactionTask, {
+				beforeCompact: async (compaction, api, ctx) => {
+					// Stopped with its compaction (a cancelled turn aborts it), so the server stops writing it.
+					const signal = (api as { signal?: AbortSignal }).signal ?? ctx.abortSignal;
+					const summary = await this.summarize(compaction.messages, signal).catch(() => undefined);
+					return summary ? { kind: "summary" as const, summary } : undefined;
+				},
+			}),
+		];
+		registry.install(defineExtension({ name: "toolbelt", tools: tools.map((t) => this.tool(chat, t)), sections, hooks: hooks as never }));
 		const models = createModels();
 		models.setProvider(piProvider(c));
 		let storage;
@@ -184,7 +299,7 @@ export class ModelApiAgent {
 				onReport: (r) => this.o.log?.(`${r.kind}: ${(r as { error?: Error }).error?.message ?? ""}`),
 				settings: {
 					retry: { maxRetries: 2 },
-					compaction: { enabled: true, reserveTokens: Math.min(16_384, Math.floor(c.context / 4)), keepRecentTokens: Math.floor(c.context / 4) },
+					compaction: compactionSettings(c.context),
 				},
 			},
 			context,
@@ -197,7 +312,10 @@ export class ModelApiAgent {
 		chat.harness = harness;
 		chat.root = root;
 		const watch = await root.watch(context);
-		for (const e of (watch.value as unknown as { entries?: Entry[] }).entries ?? []) chat.seen.add(e.id);
+		for (const e of (watch.value as unknown as { entries?: Entry[] }).entries ?? []) {
+			chat.seen.add(e.id);
+			this.usage(chat, e);
+		}
 		watch.start(async (call) => {
 			if (call.kind === "value") this.live(chat, call.value as never);
 		});
@@ -246,6 +364,13 @@ export class ModelApiAgent {
 	/** A change to the conversation: stream the partial answer, settle finished ones. */
 	private live(chat: Chat, value: { entries?: Entry[]; docs?: Record<string, any> }) {
 		if (!chat.report) return;
+		// A summary the answer waits for: say so, since the person may wait a while.
+		const compactions = value.docs?.["pi.live"]?.compactions as { blocking?: boolean }[] | undefined;
+		const blocking = !!compactions?.some((c) => c.blocking);
+		if (blocking !== chat.compacting) {
+			chat.compacting = blocking;
+			chat.report({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "" }, _meta: { toolbelt: { compacting: blocking } } });
+		}
 		for (const e of value.entries ?? []) this.entry(chat, e);
 		const message = value.docs?.["pi.live"]?.generation?.message as { content?: Content[]; responseModel?: string } | undefined;
 		this.check(chat, message?.responseModel);
@@ -254,9 +379,20 @@ export class ModelApiAgent {
 		this.stream(chat, textOf(partial), thoughtOf(partial));
 	}
 
+	/** The size of the request an answer came from: what an idle summary is decided on, and what the plugin shows. */
+	private usage(chat: Chat, e: Entry) {
+		if (e.kind !== "pi.assistant") return;
+		const total = (e.model?.[0] as { usage?: { totalTokens?: number } } | undefined)?.usage?.totalTokens;
+		if (typeof total !== "number" || total <= 0) return;
+		chat.tokens = total;
+		// How full the context is (ACP's usage_update), for the plugin's indicator.
+		chat.report?.({ sessionUpdate: "usage_update", used: total, size: this.config.context });
+	}
+
 	private entry(chat: Chat, e: Entry) {
 		if (chat.seen.has(e.id)) return;
 		chat.seen.add(e.id);
+		this.usage(chat, e);
 		if (e.kind !== "pi.assistant" || !chat.report) return;
 		for (const m of e.model ?? []) this.check(chat, (m as { responseModel?: string }).responseModel);
 		if (chat.substituted) return;
@@ -303,3 +439,41 @@ function thoughtOf(content: Content[]) {
 		.join("");
 }
 
+/**
+ * When pi-durable summarizes the conversation, for a context of `context` tokens. A request waits
+ * for a summary above `context - reserveTokens`; a summary starts in the background
+ * `backgroundTokens` below that. pi-durable's default for the latter (32,768) put the background
+ * threshold below zero on a 32k context, so a summary started after nearly every step: an extra
+ * request on the same model beside the answer, and a prompt that no longer matched the server's
+ * cache once it was placed (pauses of 30 s and more with a 27B model on oMLX).
+ */
+export function compactionSettings(context: number) {
+	// No summaries in the background: an idle chat is summarized when the plugin says it's idle
+	// (`idle`); this threshold is the safety net, when a chat grows within one long answer. An eighth
+	// kept verbatim (the last exchange or two) leaves room for several answers before the next
+	// summary: a quarter left a summarized 32k chat at 10-14k tokens, two answers from 16k.
+	return { enabled: true, reserveTokens: reserveTokens(context), keepRecentTokens: Math.floor(context / 8), backgroundTokens: 0 };
+}
+
+/**
+ * A warm-up's provider request body: a single token, in the API's own field, over the conversation
+ * as it stands. Over Chat Completions the fork's own message is left out, so the request ends with
+ * the last answer and the next question extends it exactly: oMLX reliably reuses the cache of a prompt
+ * a later one extends, and only sometimes one that a later prompt merely shares a beginning with
+ * (11 of 11 against about half, measured with Qwen 3.8 27B on 2026-11-29).
+ */
+export function warmUp(api: string, payload: unknown): unknown {
+	const body = oneToken(api, payload) as Record<string, unknown>;
+	if (api === "openai-completions" && Array.isArray(body.messages) && body.messages.length > 2) body.messages = body.messages.slice(0, -1);
+	return body;
+}
+
+/** A provider request body that asks for a single token, in its API's own field. */
+export function oneToken(api: string, payload: unknown): unknown {
+	const body = { ...(payload as Record<string, unknown>) };
+	if (api === "openai-responses") body.max_output_tokens = 16; // the API's least
+	else if (api === "anthropic-messages") body.max_tokens = 1;
+	else if ("max_completion_tokens" in body) body.max_completion_tokens = 1;
+	else body.max_tokens = 1;
+	return body;
+}

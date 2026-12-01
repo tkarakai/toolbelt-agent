@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentSession, CLAUDE_ISOLATION, PREAMBLE, isToolbeltTool, sentAt, type SessionOptions } from "../src/session";
+import { AgentSession, CLAUDE_ISOLATION, PREAMBLE, isToolbeltTool, sentAt, usageOf, type SessionOptions } from "../src/session";
 import { FakeAgent, type Turn } from "./fake-agent";
 
 const root = mkdtempSync(join(tmpdir(), "agent-session-"));
@@ -41,7 +41,7 @@ test("the first question starts the agent with ToolBelt's MCP server only, isola
 	expect(spawned()!.command).toEqual(["/bin/claude-agent-acp"]);
 	// Only what agents need from ToolBelt's environment; no stray secrets.
 	expect(spawned()!.env).toEqual({ HOME: "/Users/me", TERM: "dumb", PATH: "/usr/bin:/bin" });
-	expect(agent.newSession.mcpServers).toEqual([{ name: "toolbelt", command: "/bun", args: ["/app/cli.js", "--socket", socket, "mcp", "--client", "Agent · Claude Code"], env: [] }]);
+	expect(agent.newSession.mcpServers).toEqual([{ name: "toolbelt", command: "/bun", args: ["/app/cli.js", "--socket", socket, "mcp", "--client", "Assistant via Claude Code"], env: [] }]);
 	expect(agent.newSession._meta).toEqual(CLAUDE_ISOLATION);
 	expect(agent.newSession.cwd).toBe(join(root, "workspace"));
 	expect(prompts[0]).toEqual([{ type: "text", text: PREAMBLE }, { type: "text", text: `${SENT}\n\nWhat's overdue?` }]);
@@ -291,19 +291,54 @@ test("a run_action call that runs past a second shows as waiting for the person'
 	const { s } = session(async (a, id) => {
 		a.update(id, { sessionUpdate: "tool_call", toolCallId: "t1", title: "mcp__toolbelt__read_screen", status: "in_progress" });
 		a.update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
-		a.update(id, { sessionUpdate: "tool_call", toolCallId: "t2", title: "mcp__toolbelt__run_action", status: "in_progress", rawInput: { action: "done" } });
+		a.update(id, { sessionUpdate: "tool_call", toolCallId: "t2", title: "mcp__toolbelt__run_action", status: "in_progress", rawInput: { plugin: "ontrack", action: "complete" } });
 		await new Promise<void>((r) => (release = r));
 		a.update(id, { sessionUpdate: "tool_call_update", toolCallId: "t2", status: "completed", rawOutput: "Done" });
 	}, { changed: () => { shown.push(...s.chat.messages.filter((m) => m.role === "tool").map((m) => m.text)); waitingSeen ||= s.chat.waiting; } });
 	const answered = s.ask("Mark it done");
 	await Bun.sleep(1150);
 	const tools = () => s.chat.messages.filter((m) => m.role === "tool");
-	expect(tools().map((m) => m.text)).toEqual(["done", "Waiting for your approval in ToolBelt…"]);
+	expect(tools().map((m) => m.text)).toEqual(["done", "ontrack · complete · Waiting for your approval in ToolBelt…"]);
+	expect(tools().map((m) => m.tool?.status)).toEqual(["done", "waiting"]);
 	expect(s.chat.waiting).toBe(true);
 	expect(waitingSeen).toBe(true);
 	release();
 	await answered;
-	expect(tools().map((m) => m.text)).toEqual(["done", "done"]);
+	expect(tools().map((m) => m.text)).toEqual(["done", "ontrack · complete · done"]);
+	expect(tools().map((m) => m.tool?.status)).toEqual(["done", "done"]);
 	expect(s.chat.waiting).toBe(false);
-	expect(shown).toContain("Waiting for your approval in ToolBelt…");
+	expect(shown).toContain("ontrack · complete · Waiting for your approval in ToolBelt…");
+});
+
+test("how full the context is comes from the agent's usage_update, and a new chat forgets it", async () => {
+	const { s } = session(async (a, id) => {
+		a.update(id, { sessionUpdate: "usage_update", used: 12_000, size: 32_000 } as never);
+		a.update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+	});
+	expect(s.usage).toBeNull();
+	await s.ask("What's overdue?");
+	expect(s.usage).toEqual({ used: 12_000, size: 32_000 });
+	s.reset();
+	expect(s.usage).toBeNull();
+	expect(usageOf({ sessionUpdate: "usage_update", used: 5, size: 0 } as never)).toBeNull();
+	expect(usageOf({ sessionUpdate: "usage_update", used: "5", size: 10 } as never)).toBeNull();
+	expect(usageOf({ sessionUpdate: "agent_message_chunk" } as never)).toBeNull();
+});
+
+test("an idle summary marks the chat as summarizing while it runs, when the context was past half", async () => {
+	const { s } = session(undefined, { resolve: async () => ({ ok: true, id: "model-api", name: "Model API", command: ["/bin/model-api"], env: {} }) });
+	const seen: boolean[] = [];
+	const ext = (s as unknown as { client: { ext: unknown } | null });
+	await s.ask("hi");
+	s.usage = { used: 20_000, size: 32_000 };
+	expect(ext.client).not.toBeNull();
+	ext.client!.ext = async () => {
+		seen.push(s.summarizing);
+		return { summarized: true, ms: 10, tokens: 20_000 };
+	};
+	(s as unknown as { unused: boolean }).unused = false;
+	await s.idle();
+	expect(seen).toEqual([true]);
+	expect(s.summarizing).toBe(false);
+	expect(s.usage).toEqual({ used: 0, size: 32_000, summarized: true });
 });
