@@ -28,7 +28,7 @@ as not handled (`false`).
 
 The only surface is `floating`. `src/ui.ts` renders it as a pure function of the state:
 
-- **Agents** (`mode: "panel"`, subtitle "Agent settings") on first run and from the gear (`settings`): a
+- **Agents** (`mode: "panel"`, subtitle "Assistant settings") on first run and from the gear (`settings`): a
   `list` (`agents`) of every agent (`connections.ts`: the built-in ones, then custom ones), each
   with its install state or last start, "In use" on the active one, an inline `use` and, for
   inactive custom agents, `delete` (confirmed); its `open-agent` opens an agent's page, and the
