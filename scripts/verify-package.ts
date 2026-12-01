@@ -56,7 +56,7 @@ try {
 				if (msg.surface !== "floating" || msg.tree.type !== "floating") throw Error("Expected a floating tree");
 				const event = (name: string, payload: unknown = {}) => send({ type: "event", id: `verify-${++events}`, surface: "floating", instance: "person", name, payload, origin: "person" });
 				if (step === "settings") {
-					if (msg.tree.subtitle !== "Agent settings") throw Error("First run should list the agents");
+					if (msg.tree.subtitle !== "Assistant settings") throw Error("First run should list the agents");
 					step = "add";
 					event("open-agent", { list: "agents", item: "add" });
 				} else if (step === "add" && msg.tree.subtitle === "Custom agent settings") {
