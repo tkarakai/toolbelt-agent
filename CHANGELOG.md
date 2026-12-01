@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.6.0 — 2026-12-01
 - **Model API is now called Direct**: it talks directly to a model server, on this Mac or hosted. The title bar says which, as in "Assistant via Direct (oMLX)" or "Assistant via Claude Code", and so do ToolBelt's grants and audit log ("Assistant via Direct").
 - **The chat shows the agent's work like a log you can open.** Under each question, its tool calls, thoughts and what it said between them fold into one line, "Worked for 1m 28s", above the answer. While the agent works the line shimmers and the steps show as they happen, in plain words ("Read 3 screens", "Thought for 4s"); waiting for your approval stands out in amber. Opening a step shows each call's input and result. Needs a ToolBelt with `ui.conversation-steps`; older ones show the chat as before, without thoughts.
 - **The plugin is now called Assistant**, so it isn't confused with ToolBelt's Agents settings. Its id, settings and saved chats stay the same. ToolBelt's grants and audit log now name it "Assistant via Claude Code" (and so on), so a grant given to "Agent · …" is asked for again once.
