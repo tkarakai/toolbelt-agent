@@ -51,8 +51,8 @@ const EFFECTS: Record<string, ActionDeclaration> = {
 	unpin: { effect: "write" },
 	"delete-thread": { effect: "destructive" },
 	"clear-threads": { effect: "destructive" },
-	"refresh-models": { effect: "external", describe: "Lists the Model API server's models" },
-	"keep-retry": { effect: "external", describe: "Asks the Model API server's model for a one-word answer" },
+	"refresh-models": { effect: "external", describe: "Lists the model server's models" },
+	"keep-retry": { effect: "external", describe: "Asks the model server's model for a one-word answer" },
 	test: { effect: "external", describe: "Starts the agent and connects it to ToolBelt" },
 	use: { effect: "external", describe: "Starts the agent, saves its setup and makes it the agent in use" },
 	save: { effect: "write" },
@@ -62,7 +62,7 @@ const EFFECTS: Record<string, ActionDeclaration> = {
 	"voice-settings": { effect: "view" },
 	"voice-enroll": { effect: "view" },
 	"voice-record": { effect: "view" },
-	"voice-models": { effect: "external", describe: "Lists the Model API server's speech models" },
+	"voice-models": { effect: "external", describe: "Lists the model server's speech models" },
 	"voice-forget": { effect: "destructive", describe: "Deletes your voiceprint" },
 };
 
@@ -145,6 +145,8 @@ export type ViewState = {
 	summarizing?: boolean;
 	/** ToolBelt draws a floating window's `meter` (`ui.floating-meter`): the context shows as a ring, not text. */
 	meter?: boolean;
+	/** ToolBelt shows thoughts, tool status and `working` (`ui.conversation-steps`). */
+	steps?: boolean;
 	voice?: VoiceView;
 };
 
@@ -173,13 +175,15 @@ export function floating(s: ViewState): Node {
 	const active = s.settings.active ? connection(s.settings, s.settings.active) : undefined;
 	if (active && s.page.view === "history") return historyView(s);
 	if (!active || s.page.view !== "chat") return agentsView(s);
-	const name = active.name;
+	// "Direct (oMLX)", "Claude Code": shown as "Assistant  via Direct (oMLX)" in the title bar.
+	const name = active.modelApi ? `${active.name} (${preset(active.modelApi.preset).name})` : active.name;
+	const via = `via ${name}`;
 	const busy = s.status !== "idle";
 	const composer: Node = {
 		type: "composer",
 		id: "ask",
 		single: true,
-		placeholder: busy ? `${name} is working…` : s.messages.length ? "Ask a follow-up…" : "Ask ToolBelt about your tools…",
+		placeholder: busy ? "Working on it…" : s.messages.length ? "Ask a follow-up…" : "Ask ToolBelt about your tools…",
 		action: { id: "ask", label: "Ask", icon: "sparkles", disabled: busy && !s.voice?.composer?.state },
 		...(s.voice?.composer ? { voice: s.voice.composer } : {}),
 	};
@@ -188,11 +192,11 @@ export function floating(s: ViewState): Node {
 	if (!s.messages.length || (s.collapsed && (!busy || voiceOnly))) {
 		const last = s.lastAnswer?.replace(/[*_`#>]/g, "").split("\n").find((l) => l.trim());
 		const step = busy ? s.messages.at(-1) : undefined;
-		const line = busy ? (s.waiting ? "Waiting for your approval in ToolBelt" : s.compacting ? "Catching up on the conversation…" : step?.role === "tool" ? step.text : undefined) : last;
+		const line = busy ? (s.waiting ? "Waiting for your approval in ToolBelt" : s.compacting ? "Catching up on the conversation…" : step?.role === "tool" ? step.text : step?.role === "thought" ? "Thinking…" : undefined) : last;
 		return {
 			type: "floating",
 			mode: "bar",
-			subtitle: busy || s.meter ? name : withUsage(name, s.usage),
+			subtitle: busy || s.meter ? via : withUsage(via, s.usage),
 			...meterOf(s),
 			busy,
 			suggestions: s.messages.length ? [] : askSuggestions(s),
@@ -201,13 +205,13 @@ export function floating(s: ViewState): Node {
 		};
 	}
 	const more = s.earlier ? { more: { id: "earlier", label: `Show ${s.earlier > EARLIER_STEP ? `${EARLIER_STEP} of ${s.earlier}` : s.earlier} earlier message${s.earlier === 1 ? "" : "s"}` } } : {};
-	const children: Node[] = [{ type: "conversation", id: "chat", messages: s.messages, empty: "Ask about your tools.", ...more }];
+	const children: Node[] = [{ type: "conversation", id: "chat", messages: s.steps ? s.messages : withoutSteps(s.messages), empty: "Ask about your tools.", ...more, ...(s.steps ? { working: busy } : {}) }];
 	if (s.problem) children.push(problemCard(s.problem));
 	children.push(...keepWarning(s), composer);
 	return {
 		type: "floating",
 		mode: "panel",
-		subtitle: busy ? `${name} · ${s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : s.compacting ? "catching up on the conversation…" : "working…"}` : s.meter ? name : withUsage(name, s.usage),
+		subtitle: busy ? `${via} · ${s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : s.compacting ? "catching up on the conversation…" : "working…"}` : s.meter ? via : withUsage(via, s.usage),
 		...meterOf(s),
 		busy,
 		actions: busy ? [ACTIONS.stop, ACTIONS.settings] : [ACTIONS.newChat, ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.collapse, ACTIONS.settings],
@@ -219,6 +223,11 @@ export function floating(s: ViewState): Node {
  * The title bar's clue to how full the agent's context is ("Model API · context 38%"): past
  * about half, the Model API agent summarizes the chat when nobody is waiting.
  */
+/** For a ToolBelt without `ui.conversation-steps`: no thoughts, and tool calls without their status. */
+export function withoutSteps(messages: Message[]): Message[] {
+	return messages.filter((m) => m.role !== "thought").map((m) => (m.tool?.status ? { ...m, tool: { name: m.tool.name, ...(m.tool.detail !== undefined ? { detail: m.tool.detail } : {}) } } : m));
+}
+
 export function withUsage(name: string, usage: ViewState["usage"]): string {
 	if (!usage || usage.summarized) return name;
 	return `${name} · context ${Math.min(100, Math.round((usage.used / usage.size) * 100))}%`;
@@ -439,7 +448,7 @@ function agentsView(s: ViewState): Node {
 		subtitle: "Assistant settings",
 		actions: first ? [] : [ACTIONS.done],
 		children: [
-			{ type: "text", tone: "muted", text: first ? "Choose the agent you talk to: Model API for a model of your choice (on this Mac or hosted), or an agent you use already, with your own login." : "Each agent keeps its own setup, so you can switch back any time. ToolBelt switches once the new one starts." },
+			{ type: "text", tone: "muted", text: first ? "Choose the agent you talk to: Direct for a model of your choice (on this Mac or hosted), or an agent you use already, with your own login." : "Each agent keeps its own setup, so you can switch back any time. ToolBelt switches once the new one starts." },
 			{ type: "list", id: "agents", items, open: { id: "open-agent", label: "Set up" } },
 			...voice,
 			{
@@ -547,7 +556,7 @@ function modelApiView(s: ViewState, m: ModelApiSettings): Node[] {
 			id: "keepLoaded",
 			label: "Keep the model loaded",
 			value: m.keepLoaded === "on",
-			description: `While ToolBelt runs, asks the model for a one-word answer every minute, so the server loads it again if it dropped it and a chat's first answer doesn't wait for loading. The model's memory stays in use.${s.settings.active === "model-api" ? "" : " Works while Model API is the agent in use."}`,
+			description: `While ToolBelt runs, asks the model for a one-word answer every minute, so the server loads it again if it dropped it and a chat's first answer doesn't wait for loading. The model's memory stays in use.${s.settings.active === "model-api" ? "" : " Works while Direct is the agent in use."}`,
 		});
 	const keep = s.settings.active === "model-api" ? keepText(s.keep, s.now) : null;
 	return [
@@ -681,7 +690,7 @@ function voiceView(s: ViewState, v: VoiceView): Node {
 			type: "form",
 			id: "voice",
 			fields: [
-				{ type: "switch", id: "on", label: "Talk to the assistant", value: vs.on, description: "Adds a microphone beside the box; ⌘⇧K starts talking. Speech runs on your Model API server, like the model." },
+				{ type: "switch", id: "on", label: "Talk to the assistant", value: vs.on, description: "Adds a microphone beside the box; ⌘⇧K starts talking. Speech runs on the model server Direct uses, like the model." },
 				{ type: "select", id: "stt", label: "Speech-to-text", value: vs.stt, options: choices(list.stt, vs.stt, "Best available (Parakeet)") },
 				{ type: "select", id: "tts", label: "Voice model", value: vs.tts, options: choices(list.tts, vs.tts, "Best available (Kokoro)") },
 				{

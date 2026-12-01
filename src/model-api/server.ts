@@ -6,7 +6,7 @@ import { ENV, readConfig, type Config } from "./config";
 import { ModelApiAgent, type Update } from "./agent";
 import { spawnMcp, type McpTransport } from "./mcp";
 
-export const AGENT_INFO = { name: "toolbelt-model-api", title: "Model API" };
+export const AGENT_INFO = { name: "toolbelt-model-api", title: "Direct" };
 
 type McpServerSpec = { name?: string; command?: string; args?: string[]; env?: { name: string; value: string }[]; type?: string };
 
@@ -104,7 +104,7 @@ export class ModelApiServer {
 	private mcpFrom(servers: unknown): () => McpTransport {
 		const list = (Array.isArray(servers) ? servers : []) as McpServerSpec[];
 		const spec = list.find((s) => s.name === "toolbelt" && s.command) ?? list.find((s) => s.command);
-		if (!spec?.command) throw Object.assign(new Error("No ToolBelt MCP server was given: the Model API agent needs ToolBelt's tools."), { code: -32602 });
+		if (!spec?.command) throw Object.assign(new Error("No ToolBelt MCP server was given: the Direct agent needs ToolBelt's tools."), { code: -32602 });
 		const start = this.o.startMcp ?? ((s: McpServerSpec) => spawnMcp(s.command!, s.args ?? [], { ...stringEnv(this.o.env), ...Object.fromEntries((s.env ?? []).map((e) => [e.name, e.value])) }, this.o.log));
 		return () => start(spec);
 	}

@@ -88,7 +88,7 @@ function keepTarget(): Config | null {
 const keeper = new ModelKeeper({
 	ping: async () => {
 		const c = keepTarget();
-		if (!c) throw new Error("The Model API settings changed.");
+		if (!c) throw new Error("The Direct settings changed.");
 		return pingModel({ ...c, key: (await secret(MODEL_API_KEY).catch(() => null)) ?? "" });
 	},
 	busy: () => session.busy,
@@ -484,6 +484,7 @@ export const definition: PluginDefinition = {
 				usage: session.usage,
 				summarizing: session.summarizing,
 				meter: c.capabilities.has("ui.floating-meter"),
+				steps: c.capabilities.has("ui.conversation-steps"),
 				...(c.capabilities.has("ui.voice") ? { voice: { composer: talk.composer(c), models: speechModels, hasVoiceprint: talk.hasVoiceprint, enroll: { composer: talk.enrollComposer(), step: talk.enrollStep() } } } : {}),
 			});
 		},

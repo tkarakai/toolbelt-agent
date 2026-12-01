@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { validateTree } from "@toolbelt/sdk/validation";
-import type { Node } from "@toolbelt/sdk";
+import type { Message, Node } from "@toolbelt/sdk";
 import { DEFAULTS, MODEL_API_DEFAULTS, type Settings } from "../src/settings";
 import { actions, askSuggestions, floating, SUGGESTIONS, type ModelList, type ViewState } from "../src/ui";
 import type { ThreadMeta } from "../src/threads";
@@ -33,7 +33,7 @@ test("first run lists every agent, with no way back to a chat yet", () => {
 	const t = view({ settings: DEFAULTS });
 	expect(t).toMatchObject({ mode: "panel", subtitle: "Assistant settings", actions: [] });
 	const items = list(t).items;
-	expect(items.map((i) => i.title)).toEqual(["Model API", "Claude Code", "Codex", "Gemini CLI", "Add an ACP agent…"]);
+	expect(items.map((i) => i.title)).toEqual(["Direct", "Claude Code", "Codex", "Gemini CLI", "Add an ACP agent…"]);
 	// The Model API agent needs a model before it can be used.
 	expect(items[0]).toMatchObject({ subtitle: "oMLX · no model yet", actions: [] });
 	expect(items[1]).toMatchObject({ subtitle: "Installed", actions: [{ id: "use", inline: true }] });
@@ -92,7 +92,7 @@ test("another agent's page offers to use it, keeping the one in use if it fails"
 
 test("an empty chat is an ask bar with suggestions", () => {
 	const t = view({});
-	expect(t).toMatchObject({ mode: "bar", subtitle: "Claude Code", suggestions: SUGGESTIONS, busy: false });
+	expect(t).toMatchObject({ mode: "bar", subtitle: "via Claude Code", suggestions: SUGGESTIONS, busy: false });
 	expect(t.children.map((c) => c.type)).toEqual(["composer"]);
 });
 
@@ -102,7 +102,7 @@ test("a conversation is a panel; working shows Stop and disables the composer", 
 	expect(idle).toMatchObject({ mode: "panel", busy: false });
 	expect(idle.actions!.map((a) => a.id)).toEqual(["new-chat", "collapse", "settings"]);
 	const busy = view({ messages, status: "working" });
-	expect(busy).toMatchObject({ busy: true, subtitle: "Claude Code · working…" });
+	expect(busy).toMatchObject({ busy: true, subtitle: "via Claude Code · working…" });
 	expect(busy.actions!.map((a) => a.id)).toEqual(["stop", "settings"]);
 	expect((busy.children.at(-1) as any).action.disabled).toBe(true);
 });
@@ -206,7 +206,7 @@ const cardById = (t: ReturnType<typeof view>, id: string) => t.children.find((c)
 test("the Model API page: server, key in the Keychain, models, thinking, and where chats go", () => {
 	const settings: Settings = { ...DEFAULTS, modelApi: modelApi({ preset: "omlx", model: "Qwen3.8-27B-4bit" }) };
 	const t = view({ settings, page: { view: "agent", id: "model-api" }, models: { state: "ok", list: [{ id: "Qwen3.8-27B-4bit", context: 65536 }, { id: "small" }] } });
-	expect(t.subtitle).toBe("Model API settings");
+	expect(t.subtitle).toBe("Direct settings");
 	expect(cardById(t, "server").actions).toMatchObject([{ id: "refresh-models", label: "Refresh models" }]);
 	const server = cardById(t, "server");
 	expect(server).toMatchObject({ title: "oMLX", description: "Stays on this Mac" });
@@ -283,8 +283,8 @@ test("a failed Model API test opens “Before you start” at what went wrong", 
 });
 test("while a ToolBelt call waits for the person's approval, the chat's title says so", () => {
 	const messages = [{ role: "user" as const, text: "Mark it done" }, { role: "tool" as const, text: "Waiting for your approval in ToolBelt…", tool: { name: "run_action" } }];
-	expect(view({ status: "working", messages, waiting: true })).toMatchObject({ busy: true, subtitle: "Claude Code · waiting for your approval…" });
-	expect(view({ status: "working", messages, waiting: false }).subtitle).toBe("Claude Code · working…");
+	expect(view({ status: "working", messages, waiting: true })).toMatchObject({ busy: true, subtitle: "via Claude Code · waiting for your approval…" });
+	expect(view({ status: "working", messages, waiting: false }).subtitle).toBe("via Claude Code · working…");
 });
 
 // ── voice (capability `ui.voice`) ──
@@ -347,17 +347,17 @@ test("enrolling: one sentence at a time on a strip-only composer", () => {
 
 test("the chat's title says when the agent is catching up on the conversation", () => {
 	const t = view({ status: "working", compacting: true, messages: [{ role: "user", text: "hi" }] });
-	expect(t.subtitle).toBe("Claude Code · catching up on the conversation…");
+	expect(t.subtitle).toBe("via Claude Code · catching up on the conversation…");
 });
 
 test("the chat's title shows how full the agent's context is, once an answer reported it", () => {
 	const messages = [{ role: "user" as const, text: "hi" }, { role: "assistant" as const, text: "Hello." }];
-	expect(view({ messages }).subtitle).toBe("Claude Code");
-	expect(view({ messages, usage: { used: 12_100, size: 32_000 } }).subtitle).toBe("Claude Code · context 38%");
-	expect(view({ messages, usage: { used: 40_000, size: 32_000 } }).subtitle).toBe("Claude Code · context 100%");
+	expect(view({ messages }).subtitle).toBe("via Claude Code");
+	expect(view({ messages, usage: { used: 12_100, size: 32_000 } }).subtitle).toBe("via Claude Code · context 38%");
+	expect(view({ messages, usage: { used: 40_000, size: 32_000 } }).subtitle).toBe("via Claude Code · context 100%");
 	// The bar too; while working, the title says what it's doing instead.
-	expect(view({ messages, collapsed: true, usage: { used: 16_000, size: 32_000 } }).subtitle).toBe("Claude Code · context 50%");
-	expect(view({ messages, status: "working", usage: { used: 16_000, size: 32_000 } }).subtitle).toBe("Claude Code · working…");
+	expect(view({ messages, collapsed: true, usage: { used: 16_000, size: 32_000 } }).subtitle).toBe("via Claude Code · context 50%");
+	expect(view({ messages, status: "working", usage: { used: 16_000, size: 32_000 } }).subtitle).toBe("via Claude Code · working…");
 });
 
 test("a problem shows in the bar too (voice only keeps the window a bar)", () => {
@@ -372,7 +372,7 @@ test("with a ToolBelt that draws a meter, the context is a ring: filled, amber t
 	const ring = (s: Partial<ViewState>) => view({ settings: api, messages, meter: true, ...s });
 	expect(ring({}).meter).toBeUndefined();
 	const low = ring({ usage: { used: 9_600, size: 32_000 } });
-	expect(low.subtitle).toBe("Model API");
+	expect(low.subtitle).toBe("via Direct (oMLX)");
 	expect(low.meter).toEqual({ value: 0.3, label: "Context 30% full", detail: "9.6k of 32k tokens · summarized past 50%, when you're not waiting", tone: "default" });
 	expect(ring({ usage: { used: 14_000, size: 32_000 } }).meter?.tone).toBe("warning");
 	expect(ring({ usage: { used: 21_000, size: 32_000 } }).meter?.tone).toBe("danger");
@@ -387,4 +387,20 @@ test("with a ToolBelt that draws a meter, the context is a ring: filled, amber t
 	expect(ring({ collapsed: true, usage: { used: 9_600, size: 32_000 } }).meter?.value).toBe(0.3);
 	const other = view({ messages, meter: true, usage: { used: 140_000, size: 200_000 } });
 	expect(other.meter).toEqual({ value: 0.7, label: "Context 70% full", detail: "140k of 200k tokens", tone: "warning" });
+});
+
+test("with a ToolBelt that shows steps, the chat sends thoughts, tool status and whether it's working; otherwise neither", () => {
+	const messages: Message[] = [
+		{ role: "user", text: "What's due?", at: 1 },
+		{ role: "thought", text: "Check OnTrack.", at: 2 },
+		{ role: "tool", text: "ontrack · running…", at: 3, tool: { name: "read_screen", status: "running", detail: "{}" } },
+	];
+	const chat = (t: ReturnType<typeof view>) => t.children.find((c) => c.type === "conversation") as { messages: Message[]; working?: boolean };
+	const steps = chat(view({ messages, status: "working", steps: true }));
+	expect(steps.working).toBe(true);
+	expect(steps.messages).toEqual(messages);
+	const older = chat(view({ messages, status: "working" }));
+	expect(older.working).toBeUndefined();
+	expect(older.messages.map((m) => m.role)).toEqual(["user", "tool"]);
+	expect(older.messages[1]!.tool).toEqual({ name: "read_screen", detail: "{}" });
 });

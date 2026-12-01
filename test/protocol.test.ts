@@ -92,7 +92,7 @@ describe("declarations", () => {
 describe("every page renders with declared ids, and events answer", () => {
 	test("a recent chat opens as the chat panel", async () => {
 		expect(await host.event("floating", "thread:chattwo2")).toMatchObject({ handled: true });
-		expect(tree()).toMatchObject({ mode: "panel", subtitle: "Fake" });
+		expect(tree()).toMatchObject({ mode: "panel", subtitle: "via Fake" });
 		expect(JSON.stringify(tree())).toContain("Answer 2");
 		expect(await host.event("floating", "collapse")).toMatchObject({ handled: true });
 		expect(tree().mode).toBe("bar");

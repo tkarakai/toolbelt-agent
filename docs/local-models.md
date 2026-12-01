@@ -8,7 +8,7 @@ are tried. Each section says whether it was measured or not yet tested.
 
 | Setup | For | Leaves your Mac? | Limits |
 |---|---|---|---|
-| **Model API** ([below](#model-api)), built in | The fastest answers from a model of your choice, on this Mac or hosted | Not with a local server: it only ever connects to the address you give it | About 10 s per answer on a 27B model (measured) |
+| **Direct** ([below](#model-api)), built in | The fastest answers from a model of your choice, on this Mac or hosted | Not with a local server: it only ever connects to the address you give it | About 10 s per answer on a 27B model (measured) |
 | Claude Code, your Claude login | Best answers, least setup | Yes: conversations go to Anthropic | Needs a Claude subscription or API key |
 | Claude Code, local server ([below](#claude-code-on-a-local-server)) | Everything local through an agent you already have | No, with the lines below (measured) | About 20 s per answer on a 27B model, against 11–13 s for a lightweight harness: Claude Code adds its own prompt, longer answers and a chat-title request |
 | Codex, local server ([Other agents](other-agents.md)) | People who already use Codex | Not checked | Codex's own instructions and tools come along, so the prompt is long. Not measured |
@@ -23,15 +23,15 @@ entry: only that entry starts Claude Code isolated and asks the plugin before ea
   calling any tool. Qwen3.8-27B (4-bit) did well; see [Results](#results).
 - **Context.** Allow at least 32k tokens. Claude Code's first request is about 4k tokens, and
   reading a busy screen can bring a conversation to 15k or more.
-- **API.** Model API speaks Chat Completions, Responses and Anthropic Messages, and picks the
+- **API.** Direct speaks Chat Completions, Responses and Anthropic Messages, and picks the
   best one for the server. Claude Code needs Anthropic's Messages API (`/v1/messages`). Codex
   needs OpenAI's Responses API.
 - **Thinking off.** Thinking roughly doubles answer time without improving these answers (see
   [Thinking](#thinking)). Make sure the server doesn't think by default for the model you use.
 
-## Model API
+## Direct
 
-ToolBelt's own lightweight agent, built into the plugin. Open **Model API** in the agents list:
+ToolBelt's own lightweight agent, built into the plugin. Open **Direct** in the agents list:
 
 - **Server:** oMLX, llama.cpp, Ollama, LM Studio, OpenRouter, OpenAI, Anthropic, Gemini or Other.
   The preset fills in the usual address, the API to use and how to turn thinking off. Under
@@ -58,7 +58,7 @@ twice as fast as Claude Code on the same model.
 
 ### Long chats
 
-A chat that outgrows the context is summarized: older messages become a short summary. Model API
+A chat that outgrows the context is summarized: older messages become a short summary. Direct
 does it when you're not waiting: a moment after an answer (or after a spoken answer has finished,
 longer when the answer asked you something, and never while you're talking), once a chat fills
 half the context. Then it sends the server one tiny request with the shortened
@@ -71,7 +71,7 @@ title (or the voice) says it's catching up. A ring in the title bar shows how fu
 A summary takes about 5–7 s with a 27B model on oMLX. **Model for summaries** (Advanced) can name
 a smaller model on the same server to make it quicker; it has to be loaded, so pin it too.
 
-The context Model API works with is **Context size** (Advanced), or else the preset's (32k for
+The context Direct works with is **Context size** (Advanced), or else the preset's (32k for
 servers on this Mac), lowered to the model's window when the server reports a smaller one
 (`context_length`, `max_context_window` or `max_model_len` in `GET /v1/models`). It doesn't go
 above the preset's even when the server allows more (oMLX allows 262k for Qwen3.8 27B): when the
@@ -85,7 +85,7 @@ A local server unloads a model when it runs short of memory, after it's been idl
 default is 5 minutes), or when its engine stops. The next question then waits for the model to load
 again: 20–40 s for a 27B model on oMLX (measured), before the answer even starts.
 
-With **Keep the model loaded** on, while ToolBelt runs and Model API is the agent in use, the plugin
+With **Keep the model loaded** on, while ToolBelt runs and Direct is the agent in use, the plugin
 asks the model for a one-word answer every minute. That costs about 0.1 s on a loaded model, keeps
 the server from treating it as idle, and makes a server that dropped it load it again. The settings
 show when it last checked, and when the server had to load the model for it. ToolBelt never starts,
@@ -249,11 +249,11 @@ settings).
 5. **Pin the model** you chat with (the pin in its model settings, or `is_pinned`) so oMLX doesn't
    unload it to make room for another model. Pinning doesn't cover an engine that stopped: on
    2026-11-27 oMLX kept listing the model as loaded after its engine exited and only reloaded it on
-   the next request. Model API's **Keep the model loaded** makes that request every minute.
+   the next request. Direct's **Keep the model loaded** makes that request every minute.
 
 ### Voice
 
-Talking to the agent (gear → Voice) uses the Model API server's address and key for speech, with
+Talking to the agent (gear → Voice) uses Direct's model server's address and key for speech, with
 any agent in use:
 
 - **Speech-to-text:** Parakeet TDT 0.6B v3 (`parakeet-tdt-0.6b-v3` in oMLX). On the voice lab's
@@ -263,7 +263,7 @@ any agent in use:
   it: the first sound of a sentence is ready in about 75 ms.
 - **The model:** a reply's first words come about 1.2 s after you stop talking with a 27B model
   that's loaded and has the conversation in its prompt cache (measured 2026-11-29 through the
-  Model API agent); the first question after the model loads waits for loading (10 s here). Turn
+  Direct agent); the first question after the model loads waits for loading (10 s here). Turn
   on **Keep the model loaded**, and pin the speech models too.
 
 The Voice page lists the server's speech models (`/v1/models/status` on oMLX). With nothing chosen
@@ -295,7 +295,7 @@ questions. Measured with the evaluation harness in the ToolBelt repository
 
 | Setup | Passed | Typical / slow answer | Output tokens per answer | First prompt |
 |---|---|---|---|---|
-| **Model API** | 22/23 (96%) | 10.2 s / 25 s | ~240 | 2.5k tokens |
+| **Direct** | 22/23 (96%) | 10.2 s / 25 s | ~240 | 2.5k tokens |
 | Evaluation harness (pi-durable) | 65/69 (94%) | 11–13 s / 32 s | ~270 | 2.4k tokens |
 | Claude Code, thinking on (run stopped early) | 29/30 | 38 s / 96 s | ~1,600 | 4.2k tokens |
 | Claude Code, thinking off | 21/23 (91%) | 20 s / 44 s | ~520 | 4.2k tokens |

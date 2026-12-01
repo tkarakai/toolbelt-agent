@@ -21,7 +21,7 @@ accepts them but doesn't pass them to its model answers without any Toolbelt too
 
 ## A local model (for example oMLX)
 
-The simplest and fastest way is the built-in **Model API** agent: choose the server and a model,
+The simplest and fastest way is the built-in **Direct** agent: choose the server and a model,
 and it does the rest ([Local models](local-models.md#model-api)). The agents below work too, for
 those who prefer an agent they already use.
 

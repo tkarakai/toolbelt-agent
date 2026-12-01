@@ -31,11 +31,11 @@ export type AgentKind = {
 export const AGENTS: AgentKind[] = [
 	{
 		id: "model-api",
-		name: "Model API",
+		name: "Direct",
 		command: "model-api.js",
 		args: [],
 		install: "",
-		note: "ToolBelt's own lightweight agent, for any model server: on this Mac (oMLX, Ollama…) or hosted (OpenRouter, OpenAI…).",
+		note: "ToolBelt's own lightweight agent, talking directly to a model server: on this Mac (oMLX, Ollama…) or hosted (OpenRouter, OpenAI…).",
 		icon: "cpu",
 		bundled: true,
 	},

@@ -406,7 +406,7 @@ export class AgentSession {
 			this.problem = { text: "Agents can't reach ToolBelt yet: turn on Settings → Agents → “Let agents use ToolBelt”." };
 			throw new Error(this.problem.text);
 		}
-		return { name: "toolbelt", command: command[0], args: [...command.slice(1), "mcp", "--client", `Assistant · ${agentName}`], env: [] };
+		return { name: "toolbelt", command: command[0], args: [...command.slice(1), "mcp", "--client", `Assistant via ${agentName}`], env: [] };
 	}
 
 	/** Only ToolBelt's own tools may run; ToolBelt then applies its own access levels and grants. */

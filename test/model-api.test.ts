@@ -171,7 +171,7 @@ describe.each([
 		const calls: { name: string; args: unknown }[] = [];
 		const c = client(env(fake.url, { [ENV.api]: api }), calls);
 		const hello = await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
-		expect(hello).toMatchObject({ protocolVersion: 1, agentInfo: { name: "toolbelt-model-api", title: "Model API" }, agentCapabilities: { loadSession: false } });
+		expect(hello).toMatchObject({ protocolVersion: 1, agentInfo: { name: "toolbelt-model-api", title: "Direct" }, agentCapabilities: { loadSession: false } });
 		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
 		const result = await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "What's due today?" }] });
 		expect(result).toEqual({ stopReason: "end_turn" });
@@ -250,7 +250,7 @@ describe("conversations", () => {
 		await c.request("initialize", { protocolVersion: 1 });
 		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
 		await expect(c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "What's due?" }] })).rejects.toThrow(
-			'LM Studio answered with "lfm3-1.7b-mlx@8bit" instead of "qwen3.5-4b-mlx": it doesn\'t have that model, or couldn\'t load it. Choose one of its models in the Model API settings, or turn on just-in-time loading',
+			'LM Studio answered with "lfm3-1.7b-mlx@8bit" instead of "qwen3.5-4b-mlx": it doesn\'t have that model, or couldn\'t load it. Choose one of its models in the Direct settings, or turn on just-in-time loading',
 		);
 		expect(calls).toEqual([]);
 		expect(c.updates().some((u) => u.sessionUpdate === "agent_message_chunk")).toBe(false);

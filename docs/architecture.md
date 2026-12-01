@@ -35,7 +35,7 @@ The only surface is `floating`. `src/ui.ts` renders it as a pure function of the
   last row (`add`) a new custom agent. Done (`done`) once an agent is in use.
 - **An agent's page** (subtitle "<name> settings", `back`), then a card (`connection`) with `test`,
   `discard`, `save` and `use` ("Use X", or Save for the agent in use):
-  - **Model API:** a card (`server`, titled with the preset, its description where chats go:
+  - **Direct:** a card (`server`, titled with the preset, its description where chats go:
     "Stays on this Mac" or "Sends chats to <host>") with the form `model-api`: `preset`, `url`,
     `key` (a Keychain secret field, `model-api/key`; absent for presets without keys), `model`
     (a combobox of the server's models, freeform) and `thinking`, and the action
@@ -75,15 +75,15 @@ resets on restart.
 
 ## Agents
 
-`src/agents.ts` lists the agents (the bundled Model API agent, Claude Code's adapter
+`src/agents.ts` lists the agents (the bundled Direct agent, Claude Code's adapter
 `claude-agent-acp`, Codex's `codex-acp`, `gemini --acp`) and resolves the chosen one to a
-command, or to why it can't start (with its install command). The Model API agent
+command, or to why it can't start (with its install command). The Direct agent
 (`AgentKind.bundled`) is always there: ToolBelt's Bun (`process.execPath`) running `model-api.js`
 beside `index.js` (`modelApiCommand`). A custom agent is a command line (split like a shell would,
 without running one) plus environment variables; Claude Code (`AgentKind.env`) takes variables
 too, to use another model or server, and keeps its isolation (below) with them.
 `connections.ts` reads an agent's environment when it starts (`resolveConnection`): its selected
-variables, secret ones from the Keychain (`ctx.secrets.get`), or for the Model API agent its
+variables, secret ones from the Keychain (`ctx.secrets.get`), or for the Direct agent its
 `TOOLBELT_MODEL_API_*` variables with the key from `model-api/key` and `STATE` in the plugin's
 `model-api/` data folder. A secret variable without a saved value keeps the agent from starting
 and says which. Commands are looked up in the person's login-shell PATH
@@ -95,14 +95,15 @@ the app's minimal PATH. Agents run with that PATH and only `HOME`, `USER`, `LANG
 Nothing is downloaded. The other agents are the person's own installation and login. (Claude
 Code's adapter depends on the Claude Agent SDK, whose license doesn't allow redistributing it in
 this archive, and on Claude Code's native binary, larger than Toolbelt's archive limits.) The one
-bundled agent is the plugin's own Model API agent (below).
+bundled agent is the plugin's own Direct agent (below; it was called Model API, and its code, id
+`model-api` and settings keys keep that name).
 
-## Model API agent
+## Direct agent
 
 `src/model-api/` is ToolBelt's own lightweight agent for any model server, local (oMLX,
 llama.cpp, Ollama, LM Studio) or hosted (OpenRouter, OpenAI, Anthropic, Gemini). It's built to
 `model-api.js` in the archive (minified, about 1.2 MB; about 300 KB of the archive) and runs as its
-own Bun process that speaks ACP like any other agent. It's the agents list's **Model API** entry.
+own Bun process that speaks ACP like any other agent. It's the agents list's **Direct** entry.
 
 - **Settings** (`config.ts`) arrive as `TOOLBELT_MODEL_API_*` variables:
   - `PRESET` and `URL`: the server;
@@ -188,7 +189,7 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **M
   Test calls it after opening a session (`AgentSession.check`) and shows its `text`; a failure's
   `reason` opens "Before you start".
 - **Keeping the model loaded** (`src/keeper.ts`, in the plugin's process, active mode only): with
-  `modelApi.keepLoaded` `"on"`, while Model API is the agent in use and its address is on this Mac
+  `modelApi.keepLoaded` `"on"`, while Direct is the agent in use and its address is on this Mac
   (`isLocal`), `ModelKeeper` sends `pingModel` (a one-token request: `max_tokens: 1` over Chat
   Completions or Messages, `max_output_tokens: 16` over Responses, 180 s limit) at once and then
   every 60 s, skipping a round while a chat is answered. A real request, not a server's list of
@@ -224,7 +225,7 @@ ignored (agents that log to stdout).
 
 `src/session.ts` (`AgentSession`) owns one conversation:
 
-- For the Model API agent (`PREPARED_AGENT`), `prepare()` starts the agent and opens a session
+- For the Direct agent (`PREPARED_AGENT`), `prepare()` starts the agent and opens a session
   before the question: on start (active mode), after a new chat, and after the agent in use or its
   setup changed (`unprepare()` first closes a prepared session that wasn't asked anything). The
   question then reuses it, waiting for a prepare still in progress. A prepare fails quietly (the
@@ -236,7 +237,7 @@ ignored (agents that log to stdout).
   process running and might record an empty session for a gain of a fraction of a second.
 - The first question starts the agent in `<data>/workspace` (an empty folder) and opens a session
   whose only MCP server is Toolbelt's: `TOOLBELT_AGENT_COMMAND` (the SDK's `agentCommand()`) plus
-  `mcp --client "Assistant · <agent name>"`, so Toolbelt's grants and audit log name it. When the
+  `mcp --client "Assistant via <agent name>"`, so Toolbelt's grants and audit log name it. When the
   socket in that command doesn't exist, the chat says to turn on Settings → Agents instead.
 - For Claude Code the session's `_meta.claudeCode.options` (`CLAUDE_ISOLATION`) sets `tools: []`
   (no built-in tools), `settingSources: []` (none of the person's Claude settings, hooks or
@@ -263,7 +264,7 @@ ignored (agents that log to stdout).
   plugin never draws one. While a ToolBelt call waits for the person, its tool row says "Waiting
   for your approval in ToolBelt…" and the panel's subtitle "<agent> · waiting for your
   approval…" (`Chat.waiting`). An agent that relays ToolBelt's MCP progress sets it at once
-  (`_meta.toolbelt.progress` on a tool call update: the Model API agent does). For other agents
+  (`_meta.toolbelt.progress` on a tool call update: the Direct agent does). For other agents
   (ACP has no progress update for a tool call), a `run_action` or `fill_form` call (`APPROVAL_TOOLS`)
   still running after `WAIT_MS` (1 s) is marked waiting. It clears when the call settles or the
   answer ends.
@@ -271,15 +272,19 @@ ignored (agents that log to stdout).
   it again. An agent that exits mid-answer leaves the reason in the chat.
 
 `src/chat.ts` turns session updates into messages: answer chunks into one assistant message per
-turn, tool calls into tool rows that update in place (named without the `mcp__toolbelt__` prefix,
-with their input and output as details, capped at 4,000 characters). Thoughts and plans aren't
-shown. ACP's `usage_update` (`used` tokens of a `size`-token context) is kept by the session
+turn, thought chunks into one `thought` message until something else arrives, and tool calls into
+tool rows that update in place (named without the `mcp__toolbelt__` prefix, their line saying what
+the call was about from its input's `plugin`, `screen`, `query`, `action` or `form`, with their
+input and output as details, capped at 4,000 characters, a `status`, and when they started). Plans
+aren't shown. With `ui.conversation-steps` the conversation gets them all and `working`, and
+ToolBelt folds each question's work under "Worked for …"; an older ToolBelt gets the messages
+without thoughts or tool status (`withoutSteps`). ACP's `usage_update` (`used` tokens of a `size`-token context) is kept by the session
 (`AgentSession.usage`, cleared by a new chat, marked `summarized` by an idle summary) and shown
 as the floating window's `meter` (with `ui.floating-meter`; `meterOf`): a ring filled to the
 share used, amber from `IDLE_SUMMARY_SHARE` less 10 points and red from the blocking threshold
-(the context less `reserveTokens`) less 10 for Model API (60% and 80% for other agents), and
+(the context less `reserveTokens`) less 10 for Direct (60% and 80% for other agents), and
 busy while a summary is written (`compacting`, or `AgentSession.summarizing` during an idle call
-made past half). Older hosts get "Model API · context 38%" in the title instead. The Model API
+made past half). Older hosts get "Direct · context 38%" in the title instead. The Direct
 agent reports usage after each request (its usage against the context it works within).
 
 ## Saved chats
@@ -307,7 +312,7 @@ session records.
 
 `src/settings.ts` keeps every agent's setup: `active` (a built-in id or `custom:<id>`), `custom`
 (`id`, `name`, `command`, `vars`), `vars` (environment variables of built-in agents that take
-them, by id: `key`, `value`, `selected`, `secret`), `modelApi` (the Model API agent's settings, as
+them, by id: `key`, `value`, `selected`, `secret`), `modelApi` (the Direct agent's settings, as
 strings, "" for the default) and `tested` (each agent's last start from the settings: `ok`,
 `at`, `text`). A secret variable's value is in the Keychain, not here. The agent in use is always one that worked: `use` first starts the agent as it's
 set up (a custom agent's draft) in a separate `AgentSession` whose `check()` opens a session
@@ -316,7 +321,7 @@ the next question starts the new one. If the start fails, nothing is saved and t
 stays. `test` does the same start without switching. Starting from the settings never touches the
 conversation's own agent process.
 
-Edits to a custom agent, a built-in agent's variables or the Model API settings go to an
+Edits to a custom agent, a built-in agent's variables or the Direct settings go to an
 in-memory draft (`drafts`) until `save`, `use` or `discard`, except a secret value, which Toolbelt
 writes to the Keychain as it's typed (discarding the draft doesn't undo that); the
 list says "Unsaved changes" meanwhile. A draft's failed start isn't remembered as the saved
@@ -343,7 +348,7 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     the enrolled one, threshold 0.5 (0.2 under 1.5 s of speech, a short continuation scored with
     the turn it continues); "stop" works for anyone.
   - `speech.ts`: speech-to-text (`/audio/transcriptions`) and streamed text-to-speech
-    (`/audio/speech`, a WAV header then PCM) on the Model API server's address and key.
+    (`/audio/speech`, a WAV header then PCM) on Direct's model server's address and key.
   - `engine.ts`: replies run beside turn detection. Talking over the spoken answer leaves it at
     full volume until 1.2 s of the person's voice stops it (`bargeInMs`, the full voiceprint bar); shorter speech is
     decided once heard, so "yeah" lets the answer go on and a request stops it. "Yeah" or "sure"
@@ -410,7 +415,7 @@ into the Keychain, once, and says so in the chat and a toast; a value it couldn'
 tried again next start. The first version's file loads as one active agent (a custom one becomes
 `custom:1`). Unknown agents, malformed ids and results for missing agents are dropped.
 `threads/` holds saved chats (above); `workspace/` is the agents' working folder; `model-api/`
-holds the Model API agent's chats; `voice/voiceprint.json` the voiceprint (512 numbers, no audio).
+holds the Direct agent's chats; `voice/voiceprint.json` the voiceprint (512 numbers, no audio).
 `modelApi.keepLoaded` (`"on"` or `""`) and `voice` (`on`, `stt`, `tts`, `voice`, `longWait`, `idle`,
 `onlyMe`) were added within schema 1; older versions ignore them. Keychain items (Toolbelt's, per plugin): `model-api/key` and
 `agents/<id>/env/<NAME>`; removing the plugin with its data deletes them.
@@ -431,9 +436,9 @@ tool acknowledgement, approval waits, the voice check and "That was me", the end
 the features and models against Python references (the model checks need `bun run voice:models`).
 `scripts/verify-package.ts` runs the built archive like Toolbelt does: the first-run agents list,
 adding a custom agent and switching to it (a tiny stdio ACP agent that only opens sessions), the
-ask bar, a question whose chat is saved, the bundled Model API agent answering `initialize` and
+ask bar, a question whose chat is saved, the bundled Direct agent answering `initialize` and
 reporting a missing model, voice's runtime and models loading from the payload alone (on Apple
-silicon; elsewhere its files are checked), then prepare and shutdown. `test/model-api.test.ts` covers the Model API
+silicon; elsewhere its files are checked), then prepare and shutdown. `test/model-api.test.ts` covers the Direct
 agent's settings, the server-only `fetch`, a conversation over each API against a fake server
 (`test/model-api-fakes.ts`), errors, cancelling, reopening a kept chat in a new process, and the
 agent process, from source and from a fresh bundle, with a real MCP server process.

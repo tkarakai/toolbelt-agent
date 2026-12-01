@@ -243,7 +243,7 @@ function modelOf(text: string): string | null {
 export function substitution(c: Pick<Config, "url" | "model" | "preset">, answered: string | undefined | null): string | null {
 	if (!answered || !isLocal(c.url) || sameModel(answered, c.model)) return null;
 	const jit = c.preset.id === "lmstudio" ? ", or turn on just-in-time loading in LM Studio (or load the model there yourself)" : "";
-	return `${c.preset.name} answered with "${answered}" instead of "${c.model}": it doesn't have that model, or couldn't load it. Choose one of its models in the Model API settings${jit}.`;
+	return `${c.preset.name} answered with "${answered}" instead of "${c.model}": it doesn't have that model, or couldn't load it. Choose one of its models in the Direct settings${jit}.`;
 }
 
 /**

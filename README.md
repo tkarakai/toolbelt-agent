@@ -23,7 +23,7 @@ behind it, so you keep working while you talk to the agent.
 
    | Agent | Install its ACP mode | Log in |
    | --- | --- | --- |
-   | Model API | built in: choose a server (oMLX, Ollama, OpenRouter, OpenAI…) and a model | the server's API key, if it has one (kept in your Mac's Keychain) |
+   | Direct | built in: choose a server (oMLX, Ollama, OpenRouter, OpenAI…) and a model | the server's API key, if it has one (kept in your Mac's Keychain) |
    | Claude Code | `npm install -g @agentclientprotocol/claude-agent-acp` | run `claude` once and log in |
    | Codex | `npm install -g @agentclientprotocol/codex-acp` | `codex login` |
    | Gemini CLI | `npm install -g @google/gemini-cli` (ACP mode is `gemini --acp`) | run `gemini` once |
@@ -31,10 +31,10 @@ behind it, so you keep working while you talk to the agent.
 
    Each agent keeps its own setup, so you can switch between them from the gear button. Toolbelt
    switches only once the new agent has started; if it doesn't, you keep the one you had. **Test**
-   starts an agent and connects it to Toolbelt (Model API also asks the model one small question
+   starts an agent and connects it to Toolbelt (Direct also asks the model one small question
    with a tool). Claude Code's setup takes environment variables, to use a local model instead of
    your login; secret ones are kept in the Keychain. [docs/local-models.md](docs/local-models.md)
-   covers Model API and local models: setups, server settings and what to expect; other agents
+   covers Direct and local models: setups, server settings and what to expect; other agents
    (add as many custom ACP agents as you like): [docs/other-agents.md](docs/other-agents.md).
 4. Ask. The bar grows into a chat. The agent reads screens on its own; the first time it wants to
    change what you see (say, filter OnTrack to overdue tasks), Toolbelt asks you, and its "Shown by"
@@ -57,7 +57,7 @@ strip that shows what it heard and what it's doing, your question lands in the c
 is spoken as it streams. Talk over it to interrupt, **Mute** to pause the microphone, tap **End** or
 press Esc to stop. **Voice only** keeps the window small while you talk, so you watch your screens
 change instead of the chat. Speech runs on
-the Model API server (oMLX with Parakeet and Kokoro; see [docs/local-models.md](docs/local-models.md#voice)),
+the Direct's model server (oMLX with Parakeet and Kokoro; see [docs/local-models.md](docs/local-models.md#voice)),
 with any agent in use. **Only answer me** records three sentences so it answers only your voice. Voice
 is off by default and loads nothing until you start talking.
 

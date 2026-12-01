@@ -49,7 +49,7 @@ test("a custom agent runs its own command with its environment", () => {
 
 test("the Model API agent is always there: ToolBelt's Bun running the bundled agent", () => {
 	const r = resolveAgent({ agent: "model-api", env: { TOOLBELT_MODEL_API_MODEL: "qwen" } }, "/nonexistent");
-	expect(r).toMatchObject({ ok: true, id: "model-api", name: "Model API", env: { TOOLBELT_MODEL_API_MODEL: "qwen" } });
+	expect(r).toMatchObject({ ok: true, id: "model-api", name: "Direct", env: { TOOLBELT_MODEL_API_MODEL: "qwen" } });
 	expect((r as { command: string[] }).command[0]).toBe(process.execPath);
 	expect(modelApiCommand("/pkg")).toEqual([process.execPath, "/pkg/model-api/main.ts"]);
 });
