@@ -32,8 +32,9 @@ ranges and capabilities accurate. Update the exact public SDK URL and lockfile t
 upgrading tooling; publish compatible SDK/host prerequisites before consuming new functionality.
 Use isolated profiles, temporary homes and disposable resources for smoke tests.
 
-CI and release jobs all run on Linux; the Assistant plugin is portable and needs no Mac runner. The `verify`
-job installs, starts and renders the frozen archive before publication. The build runs
+CI and the release's build run on Linux. The plugin is `darwin-arm64` (voice ships onnxruntime's
+native binding), so the release's `verify` job runs on an Apple silicon runner (`macos-latest`): it
+installs, starts and renders the frozen archive before publication. The build runs
 `scripts/check-case.ts` on the tracked files and the archive folder, refusing paths that would be
 the same file on a Mac's case-insensitive disk, which Linux can't otherwise notice.
 
