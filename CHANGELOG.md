@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Voice on a phone: the assistant is much less likely to take its own voice for yours. Over the phone's speaker, its first words could come back as a few garbled ones ("There are 14 open items" heard as "There are open. Four open items oldest."), cut the answer short and be answered as a question. Speech that starts while it's talking is now compared with what it's saying more loosely, the voice knows its own sound and ignores speech that clearly is it, and in the first two seconds after it starts talking, long speech doesn't stop it until it's been heard and a few stray words get no answer (you see "Not answered"). "Stop" still stops it at once. Headphones, or turning on **Only answer me**, avoid the echo altogether.
+- The first spoken question is answered sooner: as you start talking, Direct's model on this Mac and the server's speech models are asked to load, instead of when your first sentence ends (half a minute for a large model).
+- Direct no longer repeats a change ToolBelt refused, word for word: the same call a second time isn't sent, and the model is told to change what the refusal names or say what's in the way. A small model could make the same refused call three times, each a wait.
+- A voice log for looking into a conversation afterwards: `voice/log.jsonl` in the plugin's data keeps, for two weeks, each turn's timings and what it was taken for, how late audio arrived from and reached the device, and problems. No words and no audio.
 
 ## 0.6.0 — 2026-12-01
 - **Model API is now called Direct**: it talks directly to a model server, on this Mac or hosted. The title bar says which, as in "Assistant via Direct (oMLX)" or "Assistant via Claude Code", and so do ToolBelt's grants and audit log ("Assistant via Direct").

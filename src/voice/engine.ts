@@ -16,7 +16,7 @@
 import type { VoiceState } from "@toolbelt/sdk";
 import { concat, resample } from "./audio.ts";
 import { cosine, type SpeakerEncoder, trimSilence } from "./speaker.ts";
-import { echoes, heardAs, PhraseSplitter, speakable, type Heard } from "./text.ts";
+import { echoes, heardAs, normalizeWords, PhraseSplitter, speakable, type Heard } from "./text.ts";
 import { type PauseRecord, type SileroVad, type SmartTurn, TurnDetector } from "./turn.ts";
 
 export type EngineConfig = {
@@ -96,6 +96,12 @@ export type TurnSummary = {
 	firstAudioMs: number | null;
 	interrupted: boolean;
 	endedBy?: string;
+	/** The speech began while the voice was playing (or just after). */
+	over?: boolean;
+	/** How much it sounded like the voice itself (0–1), when that was checked. */
+	own?: number;
+	/** Why it was taken for the voice's echo: its words, or its sound. */
+	echoBy?: "words" | "voice";
 };
 
 export type EngineOut =
@@ -154,6 +160,23 @@ const RATE = 16000;
 const REFUSED_RECENT_MS = 20_000;
 /** Speech that ends this soon after the voice last played can still be its echo. */
 const ECHO_MS = 2500;
+/** Speech that starts this soon after a clip finished still counts as over the voice (the detector needs a moment). */
+const OVER_MS = 300;
+/**
+ * The first moments after the voice starts playing: a phone's echo cancelling hasn't settled yet,
+ * so the voice's own first words come back. Talking over them doesn't stop it by length alone
+ * (it's decided once heard), and a few words that aren't "stop" get no answer.
+ */
+const FIRST_PHRASE_MS = 2000;
+const FIRST_PHRASE_WORDS = 3;
+/**
+ * How much of its own speech the voice keeps to know its sound, and how alike a turn must be to be
+ * its echo. With the speaker model, a clear echo of a synthetic voice scores 0.65–0.9, a faint or
+ * very short one 0.2–0.5, another voice 0.1–0.3, and a person talking over a loud echo up to 0.57:
+ * the bar takes only clear echoes, so the person is never dropped for it.
+ */
+const OWN_SECONDS = 6;
+const OWN_VOICE = 0.6;
 const OUT_RATE = 24000;
 
 /** What it says when the agent starts working before it has said anything. */
@@ -183,6 +206,14 @@ export class VoiceEngine {
 	/** Speech while the voice speaks or the agent works: `checked` once it was long enough to stop the voice. */
 	private tentative: { startClock: number; checked?: boolean } | null = null;
 	private speechStartAt = 0;
+	/** The speech being heard began while the voice was playing. */
+	private over = false;
+	/** The speech being heard began over the goodbye. */
+	private overBye = false;
+	/** When the voice last went from quiet to playing. */
+	private playingSince = -Infinity;
+	/** The voice's own sound: its first seconds of speech, then their voiceprint. */
+	private own: { audio: Float32Array[]; samples: number; vector: Float32Array | null; embedding: boolean } = { audio: [], samples: 0, vector: null, embedding: false };
 	private turnId = 0;
 	private closed = false;
 	private lastActivity: number;
@@ -286,13 +317,50 @@ export class VoiceEngine {
 		void this.accept(++this.turnId, r.text, r.audio, r.endClock, { endReason: "overruled", speechSeconds: r.audio.length / RATE, sttReused: true, sttMs: 0 }, null);
 	}
 
-	/** Speech while the voice plays (or just after) that is mostly its own words. */
-	private echo(text: string): boolean {
+	/** Speech while the voice plays (or just after) that is mostly its own words. `over`: it began while the voice played. */
+	private echo(text: string, over: boolean): boolean {
 		const now = this.now();
-		if (!this.outstanding.size && now - this.lastPlayedAt > ECHO_MS) return false;
+		if (!over && !this.outstanding.size && now - this.lastPlayedAt > ECHO_MS) return false;
 		this.said = this.said.filter((s) => now - s.at < 60_000);
 		const said = [...this.said.map((s) => s.text), ...[...(this.current?.phrases.values() ?? [])].map((p) => p.text)].join(" ");
-		return echoes(text, said);
+		return echoes(text, said, { over });
+	}
+
+	/** Keeps the voice's first seconds of speech, then makes their voiceprint: what its echo sounds like. */
+	private hearOwn(chunk: Float32Array, rate: number) {
+		const o = this.own;
+		const encoder = this.d.speaker?.encoder;
+		if (!encoder || o.vector || o.embedding) return;
+		const c = rate === RATE ? chunk : resample(chunk, rate, RATE);
+		o.audio.push(c);
+		o.samples += c.length;
+		if (o.samples < OWN_SECONDS * RATE) return;
+		o.embedding = true;
+		void encoder
+			.embed(concat(o.audio))
+			.then((r) => (o.vector = r.vector))
+			.catch(() => {})
+			.finally(() => {
+				o.audio = [];
+				o.embedding = false;
+				if (!o.vector) o.samples = 0; // try again with the next speech
+			});
+	}
+
+	/** How much this speech sounds like the voice itself, once its sound is known (null: can't tell). */
+	private async ownScore(audio: Float32Array): Promise<number | null> {
+		const encoder = this.d.speaker?.encoder;
+		if (!encoder || !this.own.vector) return null;
+		try {
+			return cosine((await encoder.embed(audio)).vector, this.own.vector);
+		} catch {
+			return null; // too short to tell
+		}
+	}
+
+	/** The voice's own sound, clearly: speech over it that is its echo, whatever words were made of it. */
+	private isOwn(score: number | null) {
+		return score !== null && score >= OWN_VOICE;
 	}
 
 	/**
@@ -397,8 +465,10 @@ export class VoiceEngine {
 		if (this.closed) return;
 		for (const e of await this.detector.push(chunk)) {
 			if (e.kind === "speech-start") {
+				this.overBye = this.byeClip !== null;
 				this.touch();
 				this.speechStartAt = this.now();
+				this.over = this.outstanding.size > 0 || this.speechStartAt - this.lastPlayedAt <= OVER_MS;
 				if (this.busy) {
 					this.tentative = { startClock: e.atMs };
 				} else this.tentative = null;
@@ -426,13 +496,19 @@ export class VoiceEngine {
 					transcript: e.transcript,
 					pauses: e.pauses,
 					startAt: this.speechStartAt,
+					over: this.over,
+					overBye: this.overBye,
 				});
 			}
 		}
 		// Long enough over the voice to be more than "yeah": it stops.
 		if (this.tentative && this.outstanding.size > 0 && this.current?.audibleAt !== undefined && this.detector.voicedMs >= this.config.bargeInMs && !this.tentative.checked) {
 			this.tentative.checked = true;
-			if (await this.soundsLikeMe(this.detector.currentAudio())) this.interrupt("barge-in");
+			// Not over an answer's first moments (its echo, before the phone's echo cancelling has
+			// settled), and not when it sounds like the voice itself: those wait until they're heard.
+			const audio = this.detector.currentAudio();
+			const early = this.speechStartAt - this.playingSince < FIRST_PHRASE_MS;
+			if (!early && (await this.soundsLikeMe(audio)) && !this.isOwn(await this.ownScore(audio))) this.interrupt("barge-in");
 		}
 		this.show();
 	}
@@ -473,31 +549,41 @@ export class VoiceEngine {
 		return !r || r.score >= r.threshold * 0.8;
 	}
 
-	private async respond(audio: Float32Array, t: { endReason: string; silenceMs?: number; endClock: number; startClock: number; transcript?: string; pauses?: PauseRecord[]; startAt: number }) {
+	private async respond(audio: Float32Array, t: { endReason: string; silenceMs?: number; endClock: number; startClock: number; transcript?: string; pauses?: PauseRecord[]; startAt: number; over?: boolean; overBye?: boolean }) {
 		if (this.closed) return;
 		const id = ++this.turnId;
 		const resumed = this.resumes(t.startClock, t.startAt) ? this.current : null;
 		const t0 = performance.now();
 		// Transcribe (unless the last pause's words are the whole turn) and check the voice, side by side.
-		const [stt, speaker] = await Promise.all([
+		const over = !!t.over;
+		const [stt, speaker, own] = await Promise.all([
 			(t.transcript !== undefined ? Promise.resolve({ text: t.transcript, ms: 0 }) : this.d.speech.transcribe(audio)).catch((e: Error) => {
 				this.d.out({ type: "error", text: `Speech-to-text failed: ${e.message}` });
 				return { text: "", ms: 0 };
 			}),
 			this.speakerScore(audio, resumed?.audio),
+			over ? this.ownScore(audio) : Promise.resolve(null),
 		]);
 		const text = stt.text.trim();
-		const base = { endReason: t.endReason, speechSeconds: audio.length / RATE, silenceMs: t.silenceMs, sttReused: t.transcript !== undefined, sttMs: performance.now() - t0 };
+		const base = { endReason: t.endReason, speechSeconds: audio.length / RATE, silenceMs: t.silenceMs, sttReused: t.transcript !== undefined, sttMs: performance.now() - t0, ...(over ? { over } : {}), ...(own !== null ? { own: Math.round(own * 100) / 100 } : {}) };
 		let heard: Heard | { kind: "not-me"; reason: string } = this.config.ignoreNoise
 			? heardAs(text, { asked: this.lastHeard().trim().endsWith("?"), names: Object.values(this.d.names ?? {}) })
 			: { kind: text ? "request" : "empty", reason: "" };
 		// Its own voice, picked up by the microphone (a phone's speaker, no echo cancelling): ignored
 		// without a note, and never answered when the person then asks whether it's there.
-		if (this.echo(text)) {
-			this.d.out({ type: "turn", summary: { id, ...base, heard: "echo", ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
+		// Its words, or (whatever the words) its sound, unless the voice check says it's the person.
+		// "Stop" always stops.
+		const mine = !!speaker && speaker.score >= speaker.threshold;
+		const echoBy = heard.kind === "stop" || !text ? null : this.echo(text, over) ? ("words" as const) : !mine && this.isOwn(own) ? ("voice" as const) : null;
+		if (echoBy) {
+			this.d.out({ type: "turn", summary: { id, ...base, heard: "echo", echoBy, ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
 			this.show();
 			return;
 		}
+		// A few words over the voice's first moments: most likely its own (a phone's echo, heard as
+		// other words), and the person has hardly heard anything to react to. Not answered, with a note.
+		// (Not over the goodbye: that's the moment to say "wait, one more".)
+		if (over && !t.overBye && !resumed && heard.kind === "request" && !mine && t.startAt - this.playingSince < FIRST_PHRASE_MS && normalizeWords(text).length <= FIRST_PHRASE_WORDS) heard = { kind: "fragment", reason: "a few words over the voice's first moments" };
 		// "Stop" works for anyone: stopping is harmless, and a missed "stop" is the worst miss.
 		if (speaker && speaker.score < speaker.threshold && heard.kind !== "empty" && heard.kind !== "stop") heard = { kind: "not-me", reason: "doesn't sound like you" };
 		// A continuation is judged together with what came before ("…please. What" + "is it?").
@@ -594,9 +680,11 @@ export class VoiceEngine {
 									summary.firstAudioMs ??= performance.now() - t0;
 									live.audibleAt ??= this.now();
 								}
+								if (!this.outstanding.size) this.playingSince = this.now();
 								this.outstanding.add(clip);
 							}
 							lastProgress = performance.now();
+							this.hearOwn(chunk, rate);
 							this.d.out({ type: "play", clip, pcm: toPcm16(chunk, rate), rate: OUT_RATE, last: false });
 							this.show();
 						},
@@ -709,8 +797,10 @@ export class VoiceEngine {
 					if (abort.signal.aborted || !chunk.length) return;
 					if (!started) {
 						started = true;
+						if (!this.outstanding.size) this.playingSince = this.now();
 						this.outstanding.add(clip);
 					}
+					this.hearOwn(chunk, rate);
 					this.d.out({ type: "play", clip, pcm: toPcm16(chunk, rate), rate: OUT_RATE, last: false });
 					this.show();
 				},

@@ -41,6 +41,8 @@ type Chat = {
 	seen: Set<number>;
 	stopWatch: () => Promise<unknown>;
 	calls: number;
+	/** Calls that failed while answering this prompt, by tool and arguments: the same call isn't made again. */
+	failed: Map<string, string>;
 	/** Why the answer being written was stopped: another model answered. Nothing more of it is shown. */
 	substituted: string | null;
 	/** The size of the last request, in tokens (its usage): what an idle summary is decided on. */
@@ -53,6 +55,22 @@ type Chat = {
 
 /** What an idle check did: summarized the chat (how long it took), and warmed the server's cache after. */
 export type IdleResult = { summarized: boolean; ms?: number; warmed?: boolean; tokens: number };
+
+/** Added to a failed call's message when the model makes the same call again. */
+export const REPEATED = "You made this exact call before and it failed with the message above, so it wasn't sent again. Change what the message says is wrong (names and values exactly as the message or read_screen lists them), or tell the person what's in the way.";
+
+/** A value as JSON with object keys in order, so the same arguments in another order compare equal. */
+export function stable(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+	if (value && typeof value === "object") {
+		const o = value as Record<string, unknown>;
+		return `{${Object.keys(o)
+			.sort()
+			.map((k) => `${JSON.stringify(k)}:${stable(o[k])}`)
+			.join(",")}}`;
+	}
+	return JSON.stringify(value) ?? "null";
+}
 
 export class ModelApiAgent {
 	private chats = new Map<string, Chat>();
@@ -101,6 +119,7 @@ export class ModelApiAgent {
 		chat.report = report;
 		chat.sentText = chat.sentThought = "";
 		chat.substituted = null;
+		chat.failed.clear();
 		try {
 			const submission = await chat.root.submit({ type: "input", content: text }, context);
 			const settled = await submission.wait(context);
@@ -253,7 +272,7 @@ export class ModelApiAgent {
 			throw new Error(`Couldn't reach ToolBelt: ${(e as Error).message}`);
 		}
 		const tools = await mcp.tools();
-		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, substituted: null, tokens: 0, compacting: false, idling: null } as unknown as Chat;
+		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, failed: new Map<string, string>(), substituted: null, tokens: 0, compacting: false, idling: null } as unknown as Chat;
 		// The same for every chat, so the server's prompt cache serves it to each new chat too. The
 		// time isn't here: every message says when it was sent (the plugin's `sentAt`).
 		const sections = [
@@ -336,6 +355,15 @@ export class ModelApiAgent {
 				const toolCallId = `call-${++chat.calls}`;
 				const name = `toolbelt.${t.name}`;
 				chat.report?.({ sessionUpdate: "tool_call", toolCallId, title: name, name, kind: t.name.startsWith("read") ? "read" : "other", status: "in_progress", rawInput: input });
+				// The very call that just failed, again (a small model does this, three times in a row):
+				// it isn't sent, and the model is told to change it or say what's in the way.
+				const key = `${t.name} ${stable(input)}`;
+				const before = chat.failed.get(key);
+				if (before !== undefined) {
+					const text = `${before}\n\n${REPEATED}`;
+					chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: "failed", content: [{ type: "content", content: { type: "text", text } }], rawOutput: text });
+					throw new Error(text);
+				}
 				// ToolBelt's progress while the call waits for the person (an approval): shown on the call.
 				const r = await chat.mcp.call(t.name, input, (message) => chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress", _meta: { toolbelt: { progress: message } } }));
 				chat.report?.({
@@ -345,7 +373,10 @@ export class ModelApiAgent {
 					content: [{ type: "content", content: { type: "text", text: r.text } }],
 					rawOutput: r.text,
 				});
-				if (r.isError) throw new Error(r.text);
+				if (r.isError) {
+					chat.failed.set(key, r.text);
+					throw new Error(r.text);
+				}
 				return { output: [{ type: "text" as const, text: r.text }] };
 			},
 		});

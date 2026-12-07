@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { autoApi, destination, ENV, extraFields, fitContext, isLocal, listModels, pingModel, preset, readConfig, sameModel, substitution } from "../src/model-api/config";
 import { piModel, serverFetch } from "../src/model-api/models";
 import { ModelApiServer } from "../src/model-api/server";
+import { REPEATED, stable } from "../src/model-api/agent";
 import { sweepUnusedSessions } from "../src/session";
 import { fakeMcp, fakeModelServer } from "./model-api-fakes";
 
@@ -14,9 +15,9 @@ afterEach(async () => {
 });
 
 /** A server and a client talking to it, collecting what it sends. */
-function client(env: Record<string, string>, calls: { name: string; args: unknown }[] = [], progress?: string) {
+function client(env: Record<string, string>, calls: { name: string; args: unknown }[] = [], progress?: string, fails?: string) {
 	const out: any[] = [];
-	const server = new ModelApiServer({ version: "test", env, send: (line) => out.push(JSON.parse(line)), startMcp: () => fakeMcp(calls, progress)() });
+	const server = new ModelApiServer({ version: "test", env, send: (line) => out.push(JSON.parse(line)), startMcp: () => fakeMcp(calls, progress, fails)() });
 	cleanup.push(() => server.close());
 	let id = 0;
 	const request = async (method: string, params: unknown) => {
@@ -201,6 +202,36 @@ describe.each([
 });
 
 describe("conversations", () => {
+	// A small model made the same refused call three times running; each one cost the person a wait.
+	test("a call that failed isn't sent again with the same arguments: the model is told to change it", async () => {
+		const rounds = { toolRounds: 3 };
+		const fake = fakeModelServer(rounds);
+		cleanup.push(fake.stop);
+		const calls: { name: string; args: unknown }[] = [];
+		const refusal = 'Tags has no value "Done". Nothing was done.';
+		const c = client(env(fake.url, { [ENV.api]: "chat" }), calls, undefined, refusal);
+		await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		expect(await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Mark it done." }] })).toEqual({ stopReason: "end_turn" });
+		expect(calls).toHaveLength(1); // the second and third never reached ToolBelt
+		const results = c.updates().filter((u) => u.sessionUpdate === "tool_call_update" && u.status === "failed").map((u) => u.rawOutput as string);
+		expect(results).toHaveLength(3);
+		expect(results[0]).toBe(refusal);
+		expect(results[1]).toBe(`${refusal}\n\n${REPEATED}`);
+		// The model reads why, too.
+		expect(JSON.stringify(fake.seen.at(-1)!.body.messages)).toContain("wasn't sent again");
+
+		// The next question starts over: the person may have changed something.
+		rounds.toolRounds = 4;
+		await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Try again." }] });
+		expect(calls).toHaveLength(2);
+	});
+
+	test("the same arguments in another order are the same call", () => {
+		expect(stable({ b: [1, { d: 2, c: 3 }], a: "x" })).toBe(stable({ a: "x", b: [1, { c: 3, d: 2 }] }));
+		expect(stable({ a: [1, 2] })).not.toBe(stable({ a: [2, 1] }));
+	});
+
 	test("a model error reads as something to act on", async () => {
 		const fake = fakeModelServer({ fail: 401 });
 		cleanup.push(fake.stop);

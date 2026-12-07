@@ -7,7 +7,7 @@ const RATE = 16000;
 const loud = (s: number) => new Float32Array(Math.round(s * RATE)).fill(0.5);
 const quiet = (s: number) => new Float32Array(Math.round(s * RATE));
 
-function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; stream?: (text: string, signal: AbortSignal) => AsyncIterable<AnswerEvent>; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void>; transcripts?: string[] }) {
+function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; stream?: (text: string, signal: AbortSignal) => AsyncIterable<AnswerEvent>; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void>; transcripts?: string[]; speakSeconds?: number; embed?: (audio: Float32Array) => Float32Array }) {
 	const spoken: string[] = [];
 	const out: EngineOut[] = [];
 	const asked: { text: string; continues: boolean }[] = [];
@@ -20,7 +20,7 @@ function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; 
 			transcribe: async () => ({ text: (o.transcripts ? o.transcripts.shift() : said[0]) ?? "", ms: 1 }),
 			speak: async (text, { onAudio, signal }) => {
 				spoken.push(text);
-				if (!signal.aborted) onAudio(new Float32Array(2400).fill(0.1), 24000);
+				if (!signal.aborted) onAudio(new Float32Array(Math.round((o.speakSeconds ?? 0.1) * 24000)).fill(0.1), 24000);
 			},
 		},
 		answer: async function* (text, { signal, continues }) {
@@ -38,6 +38,7 @@ function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; 
 		},
 		out: (m) => out.push(m),
 		config: { idleCloseMs: 0, ...o.config },
+		...(o.embed ? { speaker: { encoder: { embed: async (a: Float32Array) => ({ vector: o.embed!(a), ms: 1 }) }, voiceprint: null } } : {}),
 		...(o.voiceprint ? { speaker: { encoder: { embed: async () => ({ vector: o.voiceprint!.map((x) => x * (o.score?.() ?? 1)), ms: 1 }) }, voiceprint: o.voiceprint } } : {}),
 		names: { ontrack: "OnTrack" },
 		now: () => clock,
@@ -390,6 +391,77 @@ describe("the voice engine", () => {
 		await h.feed(concat(loud(0.6), quiet(0.6)));
 		expect(h.asked).toHaveLength(1);
 		expect(h.out.some((m) => m.type === "ignored")).toBe(false);
+		expect(h.out.some((m) => m.type === "turn" && m.summary.heard === "echo")).toBe(true);
+		h.engine.close();
+	});
+
+	// On a phone the answer's first phrase can come back through its speaker as a few words of it,
+	// or as other words: taken for a request, that cut the answer short.
+	test("a short or garbled echo of the answer's first phrase is ignored, and the answer goes on", async () => {
+		const answer = [{ kind: "text", text: "There are 14 open items. The oldest is the roofer invoice." } as AnswerEvent];
+		const h = harness({ said: ["Tell me about all the open items."], answer: () => answer, transcripts: ["Tell me about all the open items.", "There are open.", "Four open items oldest."] });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		expect(h.asked).toHaveLength(1);
+		await h.feed(concat(loud(0.6), quiet(0.6)));
+		await h.feed(concat(loud(0.6), quiet(0.6)));
+		expect(h.asked).toHaveLength(1);
+		expect(types(h.out)).not.toContain("flush");
+		expect(types(h.out)).not.toContain("cut");
+		expect(h.out.filter((m) => m.type === "turn" && m.summary.heard === "echo" && m.summary.echoBy === "words" && m.summary.over)).toHaveLength(2);
+		h.engine.close();
+	});
+
+	test("the same few words said after the voice has finished are the person's", async () => {
+		const answer = [{ kind: "text", text: "There are 14 open items. Want me to show those?" } as AnswerEvent];
+		const h = harness({ said: ["Tell me about the open items.", "Show those."], answer: () => answer, transcripts: ["Tell me about the open items.", "Show those."] });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.engine.played("t1.1", "played");
+		h.engine.played("t1.2", "played");
+		h.advance(1000);
+		await h.feed(concat(loud(0.6), quiet(0.6)));
+		expect(h.asked.map((a) => a.text)).toEqual(["Tell me about the open items.", "Show those."]);
+		h.engine.close();
+	});
+
+	// An echo can be heard as words the voice never said.
+	test("speech over the voice that sounds like the voice itself is its echo, whatever words were made of it", async () => {
+		// The stand-in voiceprint: the voice's own audio (level 0.1) points one way, the microphone's `like` of the way there.
+		let like = 0.9;
+		const embed = (a: Float32Array) => (Math.abs(a[0]! - 0.1) < 0.01 ? Float32Array.from([1, 0]) : Float32Array.from([like, Math.sqrt(1 - like * like)]));
+		const h = harness({ said: ["What is the last item?", "Tell me about the seventh."], transcripts: ["What is the last item?", "Heaven sea.", "Tell me about the seventh."], speakSeconds: 4, embed });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		expect(h.spoken).toHaveLength(2); // 8 s of its speech: it knows its own sound now
+		await h.feed(concat(loud(0.6), quiet(0.6)));
+		expect(h.asked).toHaveLength(1);
+		expect(types(h.out)).not.toContain("flush");
+		expect(h.out.find((m) => m.type === "turn" && m.summary.heard === "echo")).toMatchObject({ summary: { echoBy: "voice", own: 0.9 } });
+		// The person, talking over it: a different voice.
+		like = 0.2;
+		await h.feed(concat(loud(0.6), quiet(0.6)));
+		expect(h.asked.map((a) => a.text)).toEqual(["What is the last item?", "Tell me about the seventh."]);
+		h.engine.close();
+	});
+
+	test("a few words over the voice's first moments get no answer, with a note; later they're a request", async () => {
+		const h = harness({ said: ["What is the last item?", "Heaven sea."], transcripts: ["What is the last item?", "Heaven sea.", "Heaven sea."] });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await h.feed(concat(loud(0.6), quiet(0.6)));
+		expect(h.asked).toHaveLength(1);
+		expect(types(h.out)).not.toContain("flush");
+		expect(h.out.find((m) => m.type === "ignored")).toMatchObject({ reason: "noise", text: "Heaven sea." });
+		h.advance(3000);
+		await h.feed(concat(loud(0.6), quiet(0.6)));
+		expect(h.asked.map((a) => a.text)).toEqual(["What is the last item?", "Heaven sea."]);
+		h.engine.close();
+	});
+
+	test("long speech over an answer's first moments doesn't stop it by length: it's decided once heard", async () => {
+		const h = harness({ said: ["What's overdue in Houses?"], transcripts: ["What's overdue in Houses?", "Three tasks are overdue the oldest is the roofer"] });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await h.feed(loud(1.5)); // straight away: its own first phrase, coming back
+		expect(types(h.out)).not.toContain("flush");
+		await h.feed(quiet(0.6));
+		expect(types(h.out)).not.toContain("flush");
 		expect(h.out.some((m) => m.type === "turn" && m.summary.heard === "echo")).toBe(true);
 		h.engine.close();
 	});

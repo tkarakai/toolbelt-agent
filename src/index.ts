@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { agentCommand, dataDir, definePlugin, payload, PERSON, type Context, type PluginDefinition } from "@toolbelt/sdk";
 import { AGENTS, modelApiCommand, searchPath, which } from "./agents";
 import { connection, resolveConnection, type Draft } from "./connections";
+import { VoiceLog } from "./voicelog";
 import { ModelKeeper, NOTIFY_AFTER, type KeepState } from "./keeper";
 import { isLocal, listModels, pingModel, preset, readConfig, type Api, type Config } from "./model-api/config";
 import { AgentSession, PREPARED_AGENT, sweepUnusedSessions, type SessionOptions } from "./session";
@@ -75,8 +76,13 @@ const session = new AgentSession({
 
 /** The local model to keep loaded: the Model API agent's, when it's in use, on this Mac, and asked for. */
 function keepTarget(): Config | null {
+	return settings.modelApi.keepLoaded === "on" ? localModel() : null;
+}
+
+/** The Model API agent's model, when it's in use and on this Mac. */
+function localModel(): Config | null {
 	const m = settings.modelApi;
-	if (ctx?.mode !== "active" || settings.active !== "model-api" || m.keepLoaded !== "on") return null;
+	if (ctx?.mode !== "active" || settings.active !== "model-api") return null;
 	try {
 		const c = readConfig({ TOOLBELT_MODEL_API_PRESET: m.preset, TOOLBELT_MODEL_API_URL: m.url, TOOLBELT_MODEL_API_API: m.api, TOOLBELT_MODEL_API_MODEL: m.model });
 		return isLocal(c.url) ? c : null;
@@ -205,6 +211,9 @@ function voicePayload() {
 	return join(import.meta.dir, "..", "payload", "voice");
 }
 
+/** What happened in spoken conversations, for looking into them afterwards (no words). */
+const voiceLog = new VoiceLog(join(data, "voice", "log.jsonl"));
+
 /** Talking to the agent (capability `ui.voice`). */
 const talk = new Talk({
 	dir: join(data, "voice"),
@@ -225,6 +234,13 @@ const talk = new Talk({
 	idle: () => scheduleIdle(2000),
 	saveVoice: (voice) => save({ ...settings, voice }),
 	log: (line) => console.error(`[agent] ${line}`),
+	record: (event) => voiceLog.write(event),
+	// Direct's model on this Mac loads on its first request: ask as the conversation starts.
+	warm: async () => {
+		const c = localModel();
+		if (!c || session.busy) return null;
+		return pingModel({ ...c, key: (await secret(MODEL_API_KEY).catch(() => null)) ?? "" });
+	},
 });
 
 /** The server's speech models, for the voice settings. */
