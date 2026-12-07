@@ -13,7 +13,7 @@ function hasToolResult(body: any): boolean {
 	return /"role":"tool"|function_call_output|"tool_result"/.test(text);
 }
 
-export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: number; noTools?: boolean; respondAs?: string } = {}) {
+export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: number; noTools?: boolean; respondAs?: string; /** Over the chat API: ask for the tool this many times before answering. */ toolRounds?: number } = {}) {
 	const seen: Seen[] = [];
 	const answer = o.answer ?? "You have 2 tasks due today.";
 	const server = Bun.serve({
@@ -31,7 +31,8 @@ export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: n
 			if (o.fail) return new Response(JSON.stringify({ error: { message: "nope" } }), { status: o.fail, headers: { "content-type": "application/json" } });
 			if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "small", context_length: 65536 }, { id: "big" }, { id: "mlx-community/tiny-4bit", max_model_len: 8192 }] });
 			const stream = (text: string) => new Response(text, { headers: { "content-type": "text/event-stream" } });
-			const done = o.noTools || hasToolResult(body);
+			const rounds = (JSON.stringify(body?.messages ?? []).match(/"role":"tool"/g) ?? []).length;
+			const done = o.noTools || (o.toolRounds ? rounds >= o.toolRounds : hasToolResult(body));
 			if (url.pathname.endsWith("/chat/completions")) {
 				const base = { id: "c1", object: "chat.completion.chunk", created: 1, model: o.respondAs ?? body.model };
 				return stream(
@@ -112,9 +113,10 @@ export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: n
 
 /**
  * ToolBelt's MCP server, in memory: one tool, `read_screen`. With `progress`, a call that asks for
- * progress hears it first, as ToolBelt reports a call waiting for the person's approval.
+ * progress hears it first, as ToolBelt reports a call waiting for the person's approval. With
+ * `fails`, every call is refused with that message.
  */
-export function fakeMcp(calls: { name: string; args: unknown }[] = [], progress?: string): () => McpTransport {
+export function fakeMcp(calls: { name: string; args: unknown }[] = [], progress?: string, fails?: string): () => McpTransport {
 	return () => {
 		let onLine: (line: string) => void = () => {};
 		const reply = (id: unknown, result: unknown) => queueMicrotask(() => onLine(JSON.stringify({ jsonrpc: "2.0", id, result })));
@@ -127,7 +129,7 @@ export function fakeMcp(calls: { name: string; args: unknown }[] = [], progress?
 					calls.push({ name: m.params.name, args: m.params.arguments });
 					const token = m.params._meta?.progressToken;
 					if (progress && token !== undefined) queueMicrotask(() => onLine(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: token, progress: 0, total: 60, message: progress } })));
-					reply(m.id, { content: [{ type: "text", text: "OnTrack · Today: Budget review (due 3 PM), Sign contract (due 5 PM)" }] });
+					reply(m.id, fails ? { content: [{ type: "text", text: fails }], isError: true } : { content: [{ type: "text", text: "OnTrack · Today: Budget review (due 3 PM), Sign contract (due 5 PM)" }] });
 				}
 			},
 			listen(l) {

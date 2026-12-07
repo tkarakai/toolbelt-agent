@@ -14,6 +14,7 @@ import type { AgentSession } from "./session";
 import type { VoiceSettings } from "./settings";
 import type { AnswerEvent, EngineOut, VoiceEngine } from "./voice/engine";
 import type { SpeechServer } from "./voice/speech";
+import type { VoiceLogEvent } from "./voicelog";
 
 /** The sentences read to make a voiceprint (varied sounds, the plugins' names). */
 export const ENROLL_SENTENCES = [
@@ -63,6 +64,29 @@ export type TalkOptions = {
 	/** Plugin ids → names, for "Checking OnTrack." */
 	names?: () => Record<string, string>;
 	log?: (line: string) => void;
+	/** The voice log (src/voicelog.ts): timings and outcomes, never words. */
+	record?: (event: VoiceLogEvent) => void;
+	/**
+	 * Gets the answering model ready as a conversation starts (a local model loads on its first
+	 * request, half a minute for a large one): resolves with how long it took, or null when there's
+	 * nothing to warm.
+	 */
+	warm?: () => Promise<{ ms: number } | null>;
+};
+
+/** A microphone chunk this late after the one before means audio was held up on the way (the network). */
+const LATE_MS = 250;
+
+type Live = {
+	session: string;
+	engine: VoiceEngine | null;
+	pending: Int16Array[];
+	failed: boolean;
+	turns: number;
+	/** Microphone chunks since the last turn: how many, how many came late, and the longest wait for one. */
+	mic: { last: number; chunks: number; late: number; maxGapMs: number };
+	/** Clips sent to play: when the first sound went out and how long they are. */
+	clips: Map<string, { at: number; samples: number; rate: number }>;
 };
 
 type Enrolling = { session: string; clips: Float32Array[]; detector: import("./voice/turn").TurnDetector; chain: Promise<unknown>; saving: boolean };
@@ -71,7 +95,7 @@ export class Talk {
 	private loaded: Promise<Loaded> | null = null;
 	private ctx?: Context;
 	/** The conversation on, if any. */
-	private live: { session: string; engine: VoiceEngine | null; pending: Int16Array[]; failed: boolean } | null = null;
+	private live: Live | null = null;
 	private enrolling: Enrolling | null = null;
 	/** What the strip shows. */
 	private view: Omit<ComposerVoice, "label"> = {};
@@ -119,7 +143,14 @@ export class Talk {
 		start: (start: VoiceStart, ctx: Context) => this.start(start, ctx),
 		audio: (session: string, pcm: Int16Array) => this.audio(session, pcm),
 		played: (p: VoicePlayed) => {
-			if (this.live?.session === p.session) this.live.engine?.played(p.clip, p.outcome);
+			const live = this.live;
+			if (live?.session !== p.session) return;
+			// How long after the clip should have ended the device said so: the delay of the network and
+			// the device's buffer, both ways (a stopped clip ends early, so it says nothing of that).
+			const c = live.clips.get(p.clip);
+			live.clips.delete(p.clip);
+			if (c) this.o.record?.({ e: "played", session: p.session, clip: p.clip, outcome: p.outcome, seconds: round(c.samples / c.rate, 2), ...(p.outcome === "played" ? { lateMs: Math.round(performance.now() - c.at - (c.samples / c.rate) * 1000) } : {}) });
+			live.engine?.played(p.clip, p.outcome);
 		},
 		mute: (session: string, on: boolean) => {
 			if (this.live?.session === session) this.live.engine?.mute(on);
@@ -173,7 +204,7 @@ export class Talk {
 		this.ctx = ctx;
 		if (start.composer === ENROLL_COMPOSER) return this.startEnrolling(start.session, ctx);
 		this.live?.engine?.close();
-		const live = { session: start.session, engine: null as VoiceEngine | null, pending: [] as Int16Array[], failed: false };
+		const live: Live = { session: start.session, engine: null, pending: [], failed: false, turns: 0, mic: { last: 0, chunks: 0, late: 0, maxGapMs: 0 }, clips: new Map() };
 		this.live = live;
 		this.view = { state: "listening" };
 		this.o.started?.();
@@ -189,6 +220,18 @@ export class Talk {
 			const voice = s.voice || l.speech.pickVoice(await l.speech.voices(server, tts));
 			const voiceprint = s.onlyMe ? l.speaker.loadVoiceprint(this.o.dir) : null;
 			if (this.live !== live) return;
+			this.o.record?.({ e: "start", session: live.session, stt, tts, voice, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: s.idle });
+			// The models answer their first request slowly (the server loads them): ask now, while the
+			// person is still saying their first sentence.
+			const warmed = (what: string) => (r: { ms: number } | null) => r && this.o.record?.({ e: "warm", session: live.session, what, ms: Math.round(r.ms) });
+			const timed = async (run: () => Promise<unknown>) => {
+				const t0 = performance.now();
+				await run();
+				return { ms: performance.now() - t0 };
+			};
+			void timed(() => l.speech.transcribe(server, new Float32Array(8000), stt)).then(warmed("stt"), () => {});
+			void timed(() => l.speech.speak(server, "Hi.", tts, { voice, onAudio: () => {} })).then(warmed("tts"), () => {});
+			void this.o.warm?.().then(warmed("model"), (e: Error) => this.o.record?.({ e: "error", session: live.session, text: `warming the model: ${e.message}` }));
 			live.engine = new l.engine.VoiceEngine({
 				vad: await l.vad(),
 				smart: l.smart,
@@ -218,6 +261,16 @@ export class Talk {
 		if (this.enrolling?.session === session) return this.enrollAudio(pcm);
 		const live = this.live;
 		if (live?.session !== session || live.failed) return;
+		// Chunks come evenly from the microphone: one that arrives late was held up on the way.
+		const now = performance.now();
+		const m = live.mic;
+		if (m.last) {
+			const gap = now - m.last;
+			if (gap > m.maxGapMs) m.maxGapMs = gap;
+			if (gap > LATE_MS) m.late++;
+		}
+		m.last = now;
+		m.chunks++;
 		if (live.engine) live.engine.push(pcm);
 		else if (live.pending.length < 300) live.pending.push(pcm); // about 18 s while the models load
 	}
@@ -230,6 +283,7 @@ export class Talk {
 		}
 		if (this.live?.session !== session) return;
 		this.o.log?.(`voice: session ended (${reason})`);
+		this.o.record?.({ e: "end", session, reason, turns: this.live.turns });
 		this.live.engine?.close();
 		this.live = null;
 		this.view = {};
@@ -253,9 +307,14 @@ export class Talk {
 				this.o.changed();
 				break;
 			}
-			case "play":
+			case "play": {
+				const live = this.live;
+				const c = live.clips.get(m.clip);
+				if (c) c.samples += m.pcm.length;
+				else live.clips.set(m.clip, { at: performance.now(), samples: m.pcm.length, rate: m.rate });
 				ctx.voice.play(session, m.clip, m.pcm, { rate: m.rate, last: m.last });
 				break;
+			}
 			case "flush":
 				ctx.voice.flush(session);
 				break;
@@ -273,6 +332,11 @@ export class Talk {
 				break;
 			case "turn": {
 				const t = m.summary;
+				const live = this.live;
+				live.turns++;
+				const mic = live.mic;
+				this.o.record?.({ e: "turn", session, ...t, speechSeconds: round(t.speechSeconds, 2), sttMs: Math.round(t.sttMs), firstPhraseMs: ms(t.firstPhraseMs), firstAudioMs: ms(t.firstAudioMs), ...(t.speaker ? { speaker: { score: round(t.speaker.score, 2), threshold: round(t.speaker.threshold, 2) } } : {}), mic: { chunks: mic.chunks, late: mic.late, maxGapMs: Math.round(mic.maxGapMs) } });
+				live.mic = { last: mic.last, chunks: 0, late: 0, maxGapMs: 0 };
 				this.o.log?.(`voice turn ${t.id}: ${t.heard}${t.continues ? ` (continues ${t.continues})` : ""}, ${t.speechSeconds.toFixed(1)} s of speech, ${t.sttReused ? "words from the pause" : `speech-to-text ${Math.round(t.sttMs)} ms`}${t.speaker ? `, voice ${t.speaker.score.toFixed(2)} (needs ${t.speaker.threshold.toFixed(2)})` : ""}, first phrase ${fmt(t.firstPhraseMs)}, first sound ${fmt(t.firstAudioMs)}${t.interrupted ? `, cut short (${t.endedBy})` : ""}`);
 				break;
 			}
@@ -282,6 +346,7 @@ export class Talk {
 					ctx.toast(m.text, "error");
 				}
 				this.o.log?.(`voice: ${m.text}`);
+				this.o.record?.({ e: "error", session, text: m.text });
 				break;
 			case "heard":
 				break;
@@ -420,4 +485,6 @@ export class Talk {
 /** Names speech-to-text should expect. */
 const VOCABULARY = "ToolBelt, OnTrack, Upkeep, Processes, Homebrew, npm, Bun, Tailscale, oMLX";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const round = (n: number, digits: number) => Math.round(n * 10 ** digits) / 10 ** digits;
+const ms = (n: number | null) => (n === null ? null : Math.round(n));
 const fmt = (ms: number | null) => (ms === null ? "—" : `${Math.round(ms)} ms`);

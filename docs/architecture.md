@@ -154,6 +154,11 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     checked.
 - **ACP** (`server.ts`) offers `initialize`, `session/new`, `session/load` (which replays the user
   and agent messages), `session/prompt` and `session/cancel`. It never asks the client anything.
+- **A failed call isn't repeated** (`agent.ts`, `Chat.failed`): while one prompt is answered, a
+  call ToolBelt refused is remembered by tool and arguments (`stable`: key order doesn't matter).
+  The same call again isn't sent: it fails at once with the first message and `REPEATED`, which
+  tells the model to change what the message names or say what's in the way. Small models repeat
+  a refused call word for word, and each one is a wait. The next prompt starts over.
 - **Long chats** (`context.ts`, hooks installed with the tools). The aim is that a summary never
   happens while the person waits, and costs little when it does:
   - *Superseded screen reads* (`pruneStaleReads`, a `beforeRequest` hook): a request leaves out a
@@ -370,7 +375,18 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     me** would). Speech that ends while the voice plays, or within 2.5 s of it (`ECHO_MS`), and is
     mostly its own recent words in order (`echoes`: at least four words, 85% of them) is its echo
     (a phone's speaker reaching the microphone): ignored without a note, and never answered by a
-    check-in. After the quiet spell it says "I'll stop listening for now." (`BYE`) and ends once
+    check-in. Speech that began while the voice played (`over`, or within `OVER_MS` of a clip
+    ending) is held to less, since a phone's echo comes back short and garbled: two or three words
+    that are all the voice's, or 60% of four or more, numbers compared digit by digit ("22" heard
+    as "two"). The voice also learns its own sound: the speaker model's print of its first 6 s of
+    speech (`hearOwn`), against which speech over it is scored (`own`, logged); 0.6 or more
+    (`OWN_VOICE`) is its echo whatever the words, unless the voice check says it's the person. The
+    bar is set from measurements with a synthetic voice (a clear echo 0.65–0.9, a faint or very
+    short one 0.2–0.5, another voice 0.1–0.3, a person over a loud echo up to 0.57), so it takes
+    only clear echoes. In the first 2 s after the voice starts playing (`FIRST_PHRASE_MS`, when a
+    phone's echo cancelling hasn't settled) talking over it doesn't stop it by length, only once
+    heard, and up to three words that aren't "stop" get no answer, with the "Not answered" note
+    (not over the goodbye). After the quiet spell it says "I'll stop listening for now." (`BYE`) and ends once
     that has played; talking meanwhile keeps it going. Muting (`voice.mute`) drops a turn being
     heard and stops the quiet spell counting until unmuted.
   - `runtime.ts`: loads onnxruntime from the payload (or the dependency when developing) and finds
@@ -386,6 +402,18 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   which answers the refused turn) and "Not answered: “…”", for 5 s. A spoken question the agent
   couldn't answer (it didn't start, ToolBelt is out of reach) gets the problem said aloud
   (`spokenProblem`). Each turn is logged with the voice check's score against its threshold.
+  As a conversation starts it asks speech-to-text, text-to-speech and (through `warm`, for Direct
+  on this Mac) the answering model for something small, so the server has loaded them by the time
+  the first question ends.
+- **The voice log** (`src/voicelog.ts`, `voice/log.jsonl` in the data folder, mode 600): one JSON
+  line per event, kept 14 days (pruned when the plugin first writes in a run; a file over 2 MB
+  loses its older half). `start` (the models, the settings), `warm` (what, ms), `turn` (the
+  engine's `TurnSummary`: what it was heard as, seconds of speech, speech-to-text ms, the voice
+  check's score, `over`, `own`, `echoBy`, first phrase and first sound ms, why it was cut short;
+  plus `mic`: chunks since the last turn, how many arrived more than 250 ms after the one before
+  and the longest gap, which is the network holding audio up), `played` (a clip's length and how
+  long after it should have ended the device reported it: the delay of the network and the
+  device's buffer), `error` and `end`. Never the words or the audio.
 - **Enrollment** uses the `enroll` composer (`voice.only`) on the "Only answer me" page: three
   sentences of at least 1.5 s each (`ENROLL_SENTENCES`), then the centroid is saved as
   `voice/voiceprint.json` (mode 600) and `onlyMe` is turned on.
@@ -416,7 +444,8 @@ into the Keychain, once, and says so in the chat and a toast; a value it couldn'
 tried again next start. The first version's file loads as one active agent (a custom one becomes
 `custom:1`). Unknown agents, malformed ids and results for missing agents are dropped.
 `threads/` holds saved chats (above); `workspace/` is the agents' working folder; `model-api/`
-holds the Direct agent's chats; `voice/voiceprint.json` the voiceprint (512 numbers, no audio).
+holds the Direct agent's chats; `voice/voiceprint.json` the voiceprint (512 numbers, no audio);
+`voice/log.jsonl` the voice log (timings and outcomes of the last 14 days, no words or audio).
 `modelApi.keepLoaded` (`"on"` or `""`) and `voice` (`on`, `stt`, `tts`, `voice`, `longWait`, `idle`,
 `onlyMe`) were added within schema 1; older versions ignore them. Keychain items (Toolbelt's, per plugin): `model-api/key` and
 `agents/<id>/env/<NAME>`; removing the plugin with its data deletes them.

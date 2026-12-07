@@ -300,16 +300,28 @@ export function waitAfterPause(p: number, words: Completeness | null, o: { short
 }
 
 const ECHO_SHARE = 0.85;
+/** The share that's enough for speech heard while the voice was playing: its echo comes back garbled. */
+const ECHO_SHARE_OVER = 0.6;
+
+/** Words for comparing an echo: a number is its digits, so "22" heard as "two" still matches one. */
+function echoWords(text: string): string[] {
+	return normalizeWords(text).flatMap((w) => (/^\d+$/.test(w) ? [...w] : [w]));
+}
 
 /**
  * Heard words that are the voice's own, picked up by the microphone: at least four, and nearly all
  * of them (`ECHO_SHARE`) in the order the voice said them. A person repeating a few of its words
  * ("open them on my screen") isn't one.
+ *
+ * `over`: the speech began while the voice was playing, where an echo is far likelier than the
+ * person quoting it. Then two or three words count when every one is the voice's, in order ("There
+ * are open." of "There are 14 open items"), and four or more when most are (`ECHO_SHARE_OVER`: a
+ * phone's echo is transcribed badly, "Four open items oldest").
  */
-export function echoes(heard: string, said: string): boolean {
-	const h = normalizeWords(heard);
-	if (h.length < 4) return false;
-	const s = normalizeWords(said);
+export function echoes(heard: string, said: string, o: { over?: boolean } = {}): boolean {
+	const h = echoWords(heard);
+	if (h.length < (o.over ? 2 : 4)) return false;
+	const s = echoWords(said);
 	// Longest common subsequence, by rows.
 	let prev = new Array<number>(s.length + 1).fill(0);
 	for (const w of h) {
@@ -317,5 +329,7 @@ export function echoes(heard: string, said: string): boolean {
 		for (let j = 1; j <= s.length; j++) row[j] = w === s[j - 1] ? prev[j - 1]! + 1 : Math.max(prev[j]!, row[j - 1]!);
 		prev = row;
 	}
-	return prev[s.length]! / h.length >= ECHO_SHARE;
+	const share = prev[s.length]! / h.length;
+	if (!o.over) return share >= ECHO_SHARE;
+	return share >= (h.length < 4 ? 1 : ECHO_SHARE_OVER);
 }
