@@ -393,29 +393,39 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     and before the agent acts, joins both parts. Answers are split into phrases
     (`PhraseSplitter`) and spoken as they stream. The voice's own phrases (`local`; never part of
     what `cut` reports): a short acknowledgement when the work will take a while and nothing was said
-    yet, as the second tool call starts or after 5 s (`ACKS`, `ackAfterMs`, 14 variations, never the
-    same twice running; one action is usually answered within about 4 s, so it gets none), "I need
+    yet, after 0.7 s of quiet or as the second tool call starts (`ACKS`, `ackAfterMs`, `ackTools`, 14 variations, never the
+    same twice running; an answer that is ready sooner skips it), "I need
     your OK on the screen" once per approval wait (`WAITING`, at most every 20 s), "Still on it."
     after 15 s of quiet while it works and every 30 s after (`stillFirstMs`, `stillAgainMs`), and
     "I'm here." for a check-in while idle (`HERE`). A check-in in the person's voice within 20 s of
-    a turn the voice check refused answers that turn instead (`REFUSED_RECENT_MS`, as **That was
-    me** would). Speech that ends while the voice plays, or within 2.5 s of it (`ECHO_MS`), and is
+    a turn the voice check refused answers that turn instead (`refusedRecentMs`, as **That was
+    me** would). Speech that ends while the voice plays, or within 2.5 s of it (`echoMs`), and is
     mostly its own recent words in order (`echoes`: at least four words, 85% of them) is its echo
     (a phone's speaker reaching the microphone): ignored without a note, and never answered by a
-    check-in. Speech that began while the voice played (`over`, or within `OVER_MS` of a clip
+    check-in. Speech that began while the voice played (`over`, or within `overMs` of a clip
     ending) is held to less, since a phone's echo comes back short and garbled: two or three words
     that are all the voice's, or 60% of four or more, numbers compared digit by digit ("22" heard
     as "two"). The voice also learns its own sound: the speaker model's print of its first 6 s of
     speech (`hearOwn`), against which speech over it is scored (`own`, logged); 0.6 or more
-    (`OWN_VOICE`) is its echo whatever the words, unless the voice check says it's the person. The
+    (`ownVoice`) is its echo whatever the words, unless the voice check says it's the person. The
     bar is set from measurements with a synthetic voice (a clear echo 0.65–0.9, a faint or very
     short one 0.2–0.5, another voice 0.1–0.3, a person over a loud echo up to 0.57), so it takes
-    only clear echoes. In the first 2 s after the voice starts playing (`FIRST_PHRASE_MS`, when a
+    only clear echoes. In the first 2 s after the voice starts playing (`firstPhraseMs`, when a
     phone's echo cancelling hasn't settled) talking over it doesn't stop it by length, only once
-    heard, and up to three words that aren't "stop" get no answer, with the "Not answered" note
+    heard, and up to `firstPhraseWords` (three) words that aren't "stop" get no answer, with the "Not answered" note
     (not over the goodbye). After the quiet spell it says "I'll stop listening for now." (`BYE`) and ends once
     that has played; talking meanwhile keeps it going. Muting (`voice.mute`) drops a turn being
     heard and stops the quiet spell counting until unmuted.
+  - `tuning.ts`: the table behind **Advanced** in the voice settings: every timing and spoken extra
+    of the engine (filler delay and count, reminders, turn-taking waits, barge-in length, the echo
+    and own-voice limits), each with its label, usual values and range, and a switch for each
+    thing the voice says by itself (`say*`, `ack`) and the person's own phrases per kind
+    (`PhraseKind`). The settings keep only what differs from `ENGINE_DEFAULTS`
+    (`voice.tuned`, `voice.phrases`), so an improved default reaches whoever hasn't changed it;
+    `engineConfig` merges them, at a conversation's start and live on any change. A new engine
+    setting that people may want to try goes in `TUNING`: its field, parsing and tests follow from
+    the table. The screen (`advancedCard` in `ui.ts`) is a collapsible card per group; a time is a
+    combobox taking a usual value or a typed one (“0.7 s”, “700 ms”).
   - `runtime.ts`: loads onnxruntime from the payload (or the dependency when developing) and finds
     the models. Nothing is downloaded at runtime.
 - **The controller** (`src/talk.ts`) starts an engine per voice session (the models load on the

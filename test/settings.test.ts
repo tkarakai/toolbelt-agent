@@ -66,6 +66,6 @@ test("saving keeps older versions' fields, without secret values, and round-trip
 
 test("voice settings: off by default; unknown waits and quiet spells fall back", () => {
 	expect(parseSettings({}).voice).toEqual(VOICE_DEFAULTS);
-	expect(parseSettings({ voice: { on: true, stt: "parakeet", tts: "kokoro", voice: "af_heart", longWait: 6000, idle: 0, onlyMe: true, show: "voice" } }).voice).toEqual({ on: true, stt: "parakeet", tts: "kokoro", voice: "af_heart", longWait: 6000, idle: 0, onlyMe: true, show: "voice" });
+	expect(parseSettings({ voice: { on: true, stt: "parakeet", tts: "kokoro", voice: "af_heart", longWait: 6000, idle: 0, onlyMe: true, show: "voice" } }).voice).toEqual({ tuned: {}, phrases: {}, on: true, stt: "parakeet", tts: "kokoro", voice: "af_heart", longWait: 6000, idle: 0, onlyMe: true, show: "voice" });
 	expect(parseSettings({ voice: { on: "yes", longWait: 99, idle: -1, show: "both" } }).voice).toEqual(VOICE_DEFAULTS);
 });

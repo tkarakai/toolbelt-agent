@@ -1,16 +1,17 @@
 // The floating window, as a pure function of the plugin's state: an ask bar until there's a
 // conversation (or when the person folds it back), a chat panel, and the settings that take over
 // the window from its gear button (and open by themselves on first run).
-import type { Action, ActionDeclaration, ComposerVoice, FormDeclaration, Message, Meter, Node, Suggestion } from "@toolbelt/sdk";
+import type { Action, ActionDeclaration, ComposerVoice, Field, FormDeclaration, Message, Meter, Node, Suggestion } from "@toolbelt/sdk";
 import type { AgentKind } from "./agents";
 import { connection, connections, type Connection, type Draft } from "./connections";
 import { API_NAMES, autoApi, destination, isLocal, preset, PRESETS, sameModel, type Preset } from "./model-api/config";
 import { IDLE_SUMMARY_SHARE, reserveTokens } from "./model-api/context";
 import { NOTIFY_AFTER, type KeepState } from "./keeper";
 import type { Problem, Status, Usage } from "./session";
-import { findCustom, IDLE_CLOSE, isCustom, LONG_WAITS, MODEL_API_KEY, secretPrefix, type ConnectionId, type ModelApiSettings, type Settings, type Var } from "./settings";
+import { findCustom, IDLE_CLOSE, isCustom, LONG_WAITS, MODEL_API_KEY, secretPrefix, type ConnectionId, type ModelApiSettings, type Settings, type Var, type VoiceSettings } from "./settings";
 import { ENROLL_COMPOSER, ENROLL_SENTENCES, HEARD } from "./talk";
 import type { ThreadMeta } from "./threads";
+import { defaultOf, format, GROUPS, PHRASE_KINDS, phraseDefaults, TUNING, type Tuning } from "./voice/tuning";
 import { GOOD_VOICES, voiceChoices } from "./voice/voices";
 
 export const DOCS = "https://github.com/tkarakai/toolbelt-agent/blob/main/docs/other-agents.md";
@@ -64,6 +65,7 @@ const EFFECTS: Record<string, ActionDeclaration> = {
 	"voice-record": { effect: "view" },
 	"voice-models": { effect: "external", describe: "Lists the model server's speech models" },
 	"voice-forget": { effect: "destructive", describe: "Deletes your voiceprint" },
+	"voice-tuning-reset": { effect: "write", describe: "Puts the advanced voice timings and phrases back to their defaults" },
 };
 
 /** The window's actions: `EFFECTS`, and each recent chat the ask bar offers (`thread:<id>`). */
@@ -80,6 +82,8 @@ export const FORMS: Record<string, FormDeclaration> = {
 	"model-api-advanced": { effect: "view" },
 	voice: { effect: "write" },
 	"voice-only": { effect: "write" },
+	"voice-phrases": { effect: "write" },
+	...Object.fromEntries(GROUPS.map((g) => [`voice-tuning-${g.id}`, { effect: "write" as const }])),
 };
 
 /** The recent chats the ask bar offers under Continue. */
@@ -727,7 +731,61 @@ function voiceView(s: ViewState, v: VoiceView): Node {
 		actions: [{ id: "voice-enroll", label: v.hasVoiceprint ? "Record again" : "Record my voice", icon: "mic" }, ...(v.hasVoiceprint ? [{ id: "voice-forget", label: "Forget", icon: "trash", tone: "destructive" as const, confirm: "Delete your voiceprint? The assistant answers any voice again." }] : [])],
 		children: v.hasVoiceprint ? [{ type: "form", id: "voice-only", fields: [{ type: "switch", id: "onlyMe", label: "Only answer my voice", value: vs.onlyMe }] }] : [],
 	});
+	children.push(advancedCard(vs));
 	return { type: "floating", mode: "panel", subtitle: "Voice settings", actions: [ACTIONS.back, { id: "voice-models", label: "List the server's models again", icon: "refresh-cw" }], children };
+}
+
+/**
+ * Advanced: every timing and spoken extra of the voice, one card for what the person would want
+ * to try ("While it works", "Taking turns", …), each field saying what it does and its default.
+ * A time is a combobox: pick a usual value or type one (“0.7 s”, “700 ms”).
+ */
+function advancedCard(vs: VoiceSettings): Node {
+	const changed = Object.keys(vs.tuned).length + Object.keys(vs.phrases).length;
+	const field = (t: Tuning): Field => {
+		const base = defaultOf(t);
+		const was = t.key in vs.tuned;
+		if (t.kind === "switch") {
+			const on = (vs.tuned[t.key] as boolean | undefined) ?? (base as boolean);
+			return { type: "switch", id: t.key, label: t.label, value: on, description: `${t.description}${was ? ` Changed; the default is ${base ? "on" : "off"}.` : ""}` };
+		}
+		const value = format(t, (vs.tuned[t.key] as number | undefined) ?? (base as number));
+		const options = [...new Set([...t.presets, base as number])].sort((a, b) => a - b).map((v) => ({ value: format(t, v), label: v === base ? `${format(t, v)} (default)` : format(t, v) }));
+		const custom = vs.tuned[t.key] as number | undefined;
+		if (custom !== undefined && !options.some((o) => o.value === value)) options.push({ value, label: value });
+		return { type: "combobox", id: t.key, label: t.label, value, options, freeform: true, description: `${t.description}${was ? ` Changed; the default is ${format(t, base as number)}.` : ""}` };
+	};
+	const groups: Node[] = GROUPS.map((g) => ({
+		type: "card",
+		id: `voice-adv-${g.id}`,
+		title: g.title,
+		description: g.description,
+		collapsible: true,
+		children: [{ type: "form", id: `voice-tuning-${g.id}`, fields: TUNING.filter((t) => t.group === g.id).map(field) }],
+	}));
+	const wording: Node = {
+		type: "card",
+		id: "voice-adv-wording",
+		title: "What it says",
+		description: "Your own wording for what it says by itself. One phrase per line, picked at random; empty keeps the built-in ones.",
+		collapsible: true,
+		children: [
+			{
+				type: "form",
+				id: "voice-phrases",
+				fields: PHRASE_KINDS.map((k) => ({ type: "textarea", id: k.kind, label: k.label, value: (vs.phrases[k.kind] ?? []).join("\n"), placeholder: phraseDefaults(k.kind).join("\n"), rows: 3, description: k.description })),
+			},
+		],
+	};
+	return {
+		type: "card",
+		id: "voice-advanced",
+		title: "Advanced",
+		description: changed ? `${changed} changed from the defaults. Takes effect at once, even in a conversation.` : "Timings and what it says by itself, to try. Takes effect at once, even in a conversation.",
+		collapsible: true,
+		actions: changed ? [{ id: "voice-tuning-reset", label: "Reset to defaults", icon: "rotate-ccw", confirm: "Put every advanced voice setting and phrase back to its default?" }] : [],
+		children: [...groups, wording],
+	};
 }
 
 /** Recording a voiceprint: read three sentences, one at a time. */

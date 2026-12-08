@@ -12,6 +12,7 @@ import type { ComposerVoice, Context, VoicePlayed, VoiceStart, VoiceStopReason }
 import type { SessionUpdate } from "./acp";
 import type { AgentSession } from "./session";
 import type { VoiceSettings } from "./settings";
+import { engineConfig } from "./voice/tuning";
 import type { AnswerEvent, EngineOut, VoiceEngine } from "./voice/engine";
 import type { SpeechServer } from "./voice/speech";
 import type { VoiceLogEvent } from "./voicelog";
@@ -167,7 +168,7 @@ export class Talk {
 	/** The voice settings changed: the engine on takes them at once. */
 	updated() {
 		const s = this.o.settings();
-		this.live?.engine?.update({ longWaitMs: s.longWait, idleCloseMs: s.idle * 1000, onlyMe: s.onlyMe && this.hasVoiceprint });
+		this.live?.engine?.update({ ...engineConfig(s.tuned, s.phrases), longWaitMs: s.longWait, idleCloseMs: s.idle * 1000, onlyMe: s.onlyMe && this.hasVoiceprint });
 		if (!s.on && this.live && this.ctx) this.ctx.voice.end(this.live.session);
 	}
 
@@ -220,7 +221,7 @@ export class Talk {
 			const voice = s.voice || l.speech.pickVoice(await l.speech.voices(server, tts));
 			const voiceprint = s.onlyMe ? l.speaker.loadVoiceprint(this.o.dir) : null;
 			if (this.live !== live) return;
-			this.o.record?.({ e: "start", session: live.session, stt, tts, voice, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: s.idle });
+			this.o.record?.({ e: "start", session: live.session, stt, tts, voice, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: s.idle, tuned: Object.keys(s.tuned).length });
 			// The models answer their first request slowly (the server loads them): ask now, while the
 			// person is still saying their first sentence.
 			const warmed = (what: string) => (r: { ms: number } | null) => r && this.o.record?.({ e: "warm", session: live.session, what, ms: Math.round(r.ms) });
@@ -241,7 +242,7 @@ export class Talk {
 				},
 				answer: (text, o) => this.answer(text, o),
 				out: (m) => this.out(live.session, m),
-				config: { longWaitMs: s.longWait, idleCloseMs: s.idle * 1000, onlyMe: !!voiceprint },
+				config: { ...engineConfig(s.tuned, s.phrases), longWaitMs: s.longWait, idleCloseMs: s.idle * 1000, onlyMe: !!voiceprint },
 				...(l.encoder ? { speaker: { encoder: l.encoder, voiceprint: voiceprint?.v ?? null } } : {}),
 				names: this.o.names?.() ?? {},
 			});

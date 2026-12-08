@@ -182,6 +182,66 @@ describe("the voice engine", () => {
 		slow.engine.close();
 	});
 
+	test("the acknowledgement is quicker by default, can be switched off, and can use the person's own words", async () => {
+		const slow = (config: Partial<EngineConfig>) => {
+			let release!: () => void;
+			const gate = new Promise<void>((r) => (release = r));
+			const h = harness({
+				said: ["What's overdue?"],
+				config,
+				stream: async function* () {
+					await gate;
+					yield { kind: "text", text: "Nothing is." };
+				},
+			});
+			return { h, release };
+		};
+		// The default: said about a second in, not five.
+		const a = slow({});
+		await a.h.feed(concat(loud(1), quiet(0.5)));
+		await new Promise((r) => setTimeout(r, 1000));
+		expect(ACKS).toContain(a.h.spoken[0]!);
+		a.release();
+		await settle();
+		a.h.engine.close();
+		// Switched off: quiet until the answer.
+		const off = slow({ ack: false, ackAfterMs: 0 });
+		await off.h.feed(concat(loud(1), quiet(0.5)));
+		await new Promise((r) => setTimeout(r, 500));
+		expect(off.h.spoken).toEqual([]);
+		off.release();
+		await settle();
+		expect(off.h.spoken).toEqual(["Nothing is."]);
+		off.h.engine.close();
+		// The person's own phrases, at once.
+		const own = slow({ ackAfterMs: 0, phrases: { ack: ["Mhm, looking."] } });
+		await own.h.feed(concat(loud(1), quiet(0.5)));
+		await new Promise((r) => setTimeout(r, 400));
+		expect(own.h.spoken[0]).toBe("Mhm, looking.");
+		own.release();
+		await settle();
+		own.h.engine.close();
+	});
+
+	test("a call count of 1 acknowledges on the first tool call, 0 never by calls, and each extra can be switched off", async () => {
+		const answer = () => [{ kind: "tool" as const, plugin: "ontrack" }, { kind: "text" as const, text: "Done." }];
+		const first = harness({ said: ["What is overdue today?"], answer, config: { ackTools: 1, ackAfterMs: 60_000 } });
+		await first.feed(concat(loud(1), quiet(0.5)));
+		expect(ACKS).toContain(first.spoken[0]!);
+		first.engine.close();
+		const never = harness({ said: ["What is overdue today?"], answer: () => [{ kind: "tool", plugin: "ontrack" }, { kind: "tool", plugin: "ontrack" }, { kind: "text", text: "Done." }], config: { ackTools: 0, ackAfterMs: 60_000 } });
+		await never.feed(concat(loud(1), quiet(0.5)));
+		expect(never.spoken).toEqual(["Done."]);
+		never.engine.close();
+		const e = new VoiceEngine({ ...harness({ said: [] }).engine["d"], config: { sayHere: false, sayStill: false, phrases: { here: ["Yep."] } } } as never);
+		expect(e.phrase("here")).toBeNull();
+		expect(e.phrase("still")).toBeNull();
+		e.update({ sayHere: true });
+		expect(e.phrase("here")).toBe("Yep.");
+		expect(ACKS).toContain(e.phrase("ack")!);
+		e.close();
+	});
+
 	test("a second tool call before any words gets a short acknowledgement, never the plugin's name, and not the same twice running", async () => {
 		const h = harness({ said: ["What's overdue?", "And tomorrow?"], answer: () => [{ kind: "tool", plugin: "ontrack" }, { kind: "tool", plugin: "ontrack" }, { kind: "text", text: "Two tasks." }] });
 		await h.feed(concat(loud(1), quiet(0.5)));

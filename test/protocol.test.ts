@@ -83,6 +83,11 @@ describe("declarations", () => {
 			"model-api-advanced": { effect: "view" },
 			voice: { effect: "write" },
 			"voice-only": { effect: "write" },
+			"voice-phrases": { effect: "write" },
+			"voice-tuning-fillers": { effect: "write" },
+			"voice-tuning-turns": { effect: "write" },
+			"voice-tuning-over": { effect: "write" },
+			"voice-tuning-echo": { effect: "write" },
 		});
 		expect(effect("voice-heard")).toBe("external");
 		expect(effect("voice-forget")).toBe("destructive");
