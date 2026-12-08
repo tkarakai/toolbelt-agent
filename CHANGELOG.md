@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.8.0 — 2026-12-08
 - Voice settings has an **Advanced** section for trying how the assistant behaves, with every change taking effect at once, even in a conversation. Each setting says what it does and its default, and a reset puts them all back.
   - **While it works:** when it says "One sec." (or whether it does at all), when it says "Still on it.", and a switch for each other thing it says by itself: asking for your OK, catching up on a long chat, queuing your request, and answering "are you there?".
   - **Taking turns:** how long it waits after a sentence, how much silence means you're done, and when a follow-up joins your question.
