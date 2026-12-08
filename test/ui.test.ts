@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { validateTree } from "@toolbelt/sdk/validation";
 import type { Message, Node } from "@toolbelt/sdk";
 import { DEFAULTS, MODEL_API_DEFAULTS, type Settings } from "../src/settings";
-import { actions, askSuggestions, floating, SUGGESTIONS, type ModelList, type ViewState } from "../src/ui";
+import { PHRASE_KINDS, TUNING } from "../src/voice/tuning";
+import { actions, askSuggestions, floating, FORMS, SUGGESTIONS, type ModelList, type ViewState } from "../src/ui";
 import type { ThreadMeta } from "../src/threads";
 
 const base: ViewState = {
@@ -323,6 +324,36 @@ test("voice settings: models from the server, pauses, the quiet spell, and only 
 	expect(card(enrolled)).toMatchObject({ actions: [{ label: "Record again" }, { id: "voice-forget", tone: "destructive" }], children: [{ type: "form", id: "voice-only" }] });
 	const empty = view({ page: { view: "voice" }, voice: voiceView({ models: { state: "ok", stt: [], tts: [], voices: [] } }) });
 	expect(empty.children.some((c) => c.type === "text" && c.text.includes("Parakeet"))).toBe(true);
+});
+
+test("voice settings: the Advanced card groups every timing, shows defaults and changes, and can reset", () => {
+	const adv = (settings: typeof base.settings) => {
+		const t = view({ page: { view: "voice" }, settings, voice: voiceView() });
+		return t.children.find((c) => c.type === "card" && c.id === "voice-advanced") as Extract<Node, { type: "card" }>;
+	};
+	const plain = adv(base.settings);
+	expect(plain).toMatchObject({ title: "Advanced", collapsible: true, actions: [] });
+	const groups = plain.children as Extract<Node, { type: "card" }>[];
+	expect(groups.map((g) => g.id)).toEqual(["voice-adv-fillers", "voice-adv-turns", "voice-adv-over", "voice-adv-echo", "voice-adv-wording"]);
+	const forms = groups.flatMap((g) => g.children).filter((c) => c.type === "form") as Extract<Node, { type: "form" }>[];
+	const fields = forms.flatMap((f) => f.fields);
+	// Every tuning and every phrase kind has a field; the forms are declared.
+	expect(fields.length).toBe(TUNING.length + PHRASE_KINDS.length);
+	for (const f of forms) expect(FORMS[f.id]).toBeDefined();
+	const ack = fields.find((f) => f.id === "ackAfterMs") as { value: string; options: { value: string; label: string }[]; freeform?: boolean };
+	expect(ack).toMatchObject({ value: "700 ms", freeform: true });
+	expect(ack.options.find((o) => o.value === "700 ms")!.label).toBe("700 ms (default)");
+	expect(fields.find((f) => f.id === "ack")).toMatchObject({ type: "switch", value: true });
+	const changed = adv({ ...base.settings, voice: { ...DEFAULTS.voice, tuned: { ackAfterMs: 1234, ack: false }, phrases: { ack: ["Hm."] } } });
+	expect(changed.description).toContain("3 changed");
+	expect(changed.actions).toMatchObject([{ id: "voice-tuning-reset", confirm: expect.any(String) }]);
+	const after = (changed.children as Extract<Node, { type: "card" }>[]).flatMap((g) => g.children).flatMap((c) => (c.type === "form" ? c.fields : []));
+	const custom = after.find((f) => f.id === "ackAfterMs") as { value: string; options: { value: string }[]; description: string };
+	expect(custom.value).toBe("1.234 s");
+	expect(custom.options.map((o) => o.value)).toContain("1.234 s");
+	expect(custom.description).toContain("the default is 700 ms");
+	expect(after.find((f) => f.id === "ack")).toMatchObject({ value: false });
+	expect(after.find((f) => f.id === "ack" && f.type === "textarea")).toMatchObject({ value: "Hm." });
 });
 
 test("voice only: while talking, the window stays a bar with what the agent is doing", () => {

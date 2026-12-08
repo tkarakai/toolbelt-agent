@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- Voice settings has an **Advanced** section for trying how the assistant behaves, with every change taking effect at once, even in a conversation. Each setting says what it does and its default, and a reset puts them all back.
+  - **While it works:** when it says "One sec." (or whether it does at all), when it says "Still on it.", and a switch for each other thing it says by itself: asking for your OK, catching up on a long chat, queuing your request, and answering "are you there?".
+  - **Taking turns:** how long it waits after a sentence, how much silence means you're done, and when a follow-up joins your question.
+  - **Talking over it:** how long you must speak to stop it, whether "um" and single words are ignored, and how alike your voice must be.
+  - **Its own echo:** the limits it uses to tell its own voice from yours.
+  - **What it says:** your own wording for each thing it says by itself, one phrase per line.
+- The assistant now says "One sec." after 0.7 seconds of waiting instead of 5, so it acknowledges a request almost at once. Advanced can make it immediate, later, or silent.
 
 ## 0.7.0 — 2026-12-08
 - Direct answers faster and in fewer words. It no longer writes what it is about to do before each step, it names a row by your words instead of looking up its id first, and it doesn't read a screen again to check a change it just made. Answers are one to three sentences, starting with the result. With a ToolBelt that has the matching changes, a change such as adding a note or setting a due date takes about 5 to 15 seconds with Qwen 3.8 27B on a Mac, where it took 20 seconds to over a minute.

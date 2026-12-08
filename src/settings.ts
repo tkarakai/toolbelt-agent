@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { AGENTS, type AgentId } from "./agents";
 import type { Keep } from "./threads";
+import { cleanPhrasing, cleanTuned, type Phrasing, type Tuned } from "./voice/tuning";
 
 /** An environment variable: a secret one's value is in the Keychain and empty here. */
 export type Var = { key: string; value: string; selected: boolean; secret: boolean };
@@ -67,8 +68,12 @@ export type VoiceSettings = {
 	onlyMe: boolean;
 	/** While talking: the chat, or the voice only (the window stays a bar with what it's doing). */
 	show: "chat" | "voice";
+	/** Advanced: the timings and spoken extras that differ from the defaults (see voice/tuning.ts). */
+	tuned: Tuned;
+	/** Advanced: the person's own phrases for what the voice says by itself. */
+	phrases: Phrasing;
 };
-export const VOICE_DEFAULTS: VoiceSettings = { on: false, stt: "", tts: "", voice: "", longWait: 4500, idle: 30, onlyMe: false, show: "chat" };
+export const VOICE_DEFAULTS: VoiceSettings = { on: false, stt: "", tts: "", voice: "", longWait: 4500, idle: 30, onlyMe: false, show: "chat", tuned: {}, phrases: {} };
 export const LONG_WAITS = [3000, 4500, 6000];
 export const IDLE_CLOSE = [15, 30, 0];
 
@@ -83,6 +88,8 @@ function parseVoice(raw: unknown): VoiceSettings {
 		idle: IDLE_CLOSE.includes(r.idle as number) ? (r.idle as number) : VOICE_DEFAULTS.idle,
 		onlyMe: r.onlyMe === true,
 		show: r.show === "voice" ? "voice" : "chat",
+		tuned: cleanTuned(r.tuned),
+		phrases: cleanPhrasing(r.phrases),
 	};
 }
 

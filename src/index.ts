@@ -16,6 +16,7 @@ import { HEARD, Talk } from "./talk";
 import { newId, Threads, titleOf, type Keep } from "./threads";
 import { actions, dirty, EARLIER_STEP, floating, FORMS, SUGGESTIONS, type ModelList, type Page, type SpeechModels, type TestResult } from "./ui";
 import { IDLE_CLOSE, LONG_WAITS, type VoiceSettings } from "./settings";
+import { cleanPhrasing, defaultOf, parse as parseTuning, PHRASE_KINDS, tuningFor } from "./voice/tuning";
 
 const data = dataDir();
 let settings: Settings = loadSettings(data);
@@ -521,6 +522,28 @@ export const definition: PluginDefinition = {
 		} else if (name === "voice-models") void refreshSpeechModels();
 		else if (name === "voice-enroll") page = { view: "voice-enroll" };
 		else if (name === "voice-forget") await talk.forget();
+		else if (name === "voice-tuning-reset") {
+			save({ ...settings, voice: { ...settings.voice, tuned: {}, phrases: {} } });
+			talk.updated();
+		} else if (name === "field" && String((payload as { form?: string })?.form).startsWith("voice-tuning-")) {
+			const { field, value } = payload as { field: string; value: unknown };
+			const t = tuningFor(field);
+			if (!t) return false;
+			const next = t.kind === "switch" ? (typeof value === "boolean" ? value : null) : parseTuning(t, String(value ?? ""));
+			if (next === null) return false;
+			const tuned = { ...settings.voice.tuned } as Record<string, number | boolean>;
+			if (next === defaultOf(t)) delete tuned[t.key];
+			else tuned[t.key] = next;
+			save({ ...settings, voice: { ...settings.voice, tuned } });
+			talk.updated();
+		} else if (name === "field" && (payload as { form?: string })?.form === "voice-phrases") {
+			const { field, value } = payload as { field: string; value: unknown };
+			if (!PHRASE_KINDS.some((k) => k.kind === field)) return false;
+			const phrases = cleanPhrasing({ ...settings.voice.phrases, [field]: String(value ?? "").split("\n") });
+			if (!String(value ?? "").trim()) delete phrases[field as keyof typeof phrases];
+			save({ ...settings, voice: { ...settings.voice, phrases } });
+			talk.updated();
+		}
 		else if (name === "voice-record") return false;
 		else if (name === "field" && ((payload as { form?: string })?.form === "voice" || (payload as { form?: string })?.form === "voice-only")) {
 			const { field, value } = payload as { field: string; value: unknown };

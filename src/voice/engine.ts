@@ -42,10 +42,33 @@ export type EngineConfig = {
 	 * answered within about 4 s, so it gets no filler.
 	 */
 	ack: boolean;
-	/** Quiet while the agent works before it says it's still on it, then between reminders. */
+	/** Quiet while the agent works before it says "One sec." (0: at the first check, about 0.1 s). */
 	ackAfterMs: number;
+	/** Say it as this tool call of the answer starts, when nothing was said yet (0: only by time). */
+	ackTools: number;
+	/** Quiet while the agent works before it says it's still on it, then between reminders (0: never). */
 	stillFirstMs: number;
 	stillAgainMs: number;
+	/** Each thing the voice says of its own: off keeps it quiet. */
+	sayStill: boolean;
+	sayWaiting: boolean;
+	sayCatchingUp: boolean;
+	sayHere: boolean;
+	sayQueued: boolean;
+	/** The person's own phrases for a kind (picked at random); none: the built-in ones. */
+	phrases: Partial<Record<PhraseKind, string[]>>;
+	/** A turn refused this recently is answered when the person asks "are you there?". */
+	refusedRecentMs: number;
+	/** Speech that ends this soon after the voice last played can still be its echo. */
+	echoMs: number;
+	/** Speech that starts this soon after a clip finished still counts as over the voice. */
+	overMs: number;
+	/** The first moments of the voice playing, while a phone's echo cancelling settles, and how few words over them get no answer. */
+	firstPhraseMs: number;
+	firstPhraseWords: number;
+	/** How much of its own speech the voice keeps to know its sound, and how alike a turn must be (0–1) to be its echo. */
+	ownSeconds: number;
+	ownVoice: number;
 	/**
 	 * Talking over the voice stops it once you've spoken this long. Shorter speech ("yeah", "okay")
 	 * leaves it playing until it's heard: a request then stops it, an acknowledgement lets it go on.
@@ -64,11 +87,28 @@ export const ENGINE_DEFAULTS: EngineConfig = {
 	longWaitMs: 4500,
 	shortWaitMs: 600,
 	ack: true,
-	ackAfterMs: 5000,
+	ackAfterMs: 700,
+	ackTools: 2,
 	stillFirstMs: 15_000,
 	stillAgainMs: 30_000,
+	sayStill: true,
+	sayWaiting: true,
+	sayCatchingUp: true,
+	sayHere: true,
+	sayQueued: true,
+	phrases: {},
+	refusedRecentMs: 20_000,
+	echoMs: 2500,
+	overMs: 300,
+	firstPhraseMs: 2000,
+	firstPhraseWords: 3,
+	ownSeconds: 6,
+	ownVoice: 0.6,
 	bargeInMs: 1200,
 };
+
+/** The voice's own phrases: what each is for. */
+export type PhraseKind = "ack" | "still" | "waiting" | "catchingUp" | "here" | "queued";
 
 /** What the answer stream says: text to speak as it's written, a tool starting, or an approval being waited for. */
 export type AnswerEvent = { kind: "text"; text: string } | { kind: "tool"; plugin?: string } | { kind: "waiting"; on: boolean } | { kind: "catching-up"; on: boolean };
@@ -156,27 +196,12 @@ type Live = {
 };
 
 const RATE = 16000;
-/** A refused turn this recent is answered when the person asks "are you there?". */
-const REFUSED_RECENT_MS = 20_000;
-/** Speech that ends this soon after the voice last played can still be its echo. */
-const ECHO_MS = 2500;
-/** Speech that starts this soon after a clip finished still counts as over the voice (the detector needs a moment). */
-const OVER_MS = 300;
-/**
- * The first moments after the voice starts playing: a phone's echo cancelling hasn't settled yet,
- * so the voice's own first words come back. Talking over them doesn't stop it by length alone
- * (it's decided once heard), and a few words that aren't "stop" get no answer.
- */
-const FIRST_PHRASE_MS = 2000;
-const FIRST_PHRASE_WORDS = 3;
-/**
- * How much of its own speech the voice keeps to know its sound, and how alike a turn must be to be
- * its echo. With the speaker model, a clear echo of a synthetic voice scores 0.65–0.9, a faint or
- * very short one 0.2–0.5, another voice 0.1–0.3, and a person talking over a loud echo up to 0.57:
- * the bar takes only clear echoes, so the person is never dropped for it.
- */
-const OWN_SECONDS = 6;
-const OWN_VOICE = 0.6;
+// Echo and over-the-voice timings (the config's `echoMs`, `overMs`, `firstPhraseMs`, `ownSeconds`,
+// `ownVoice`): the first moments after the voice starts playing are when a phone's echo cancelling
+// hasn't settled, so the voice's own first words come back. With the speaker model, a clear echo of
+// a synthetic voice scores 0.65–0.9, a faint or very short one 0.2–0.5, another voice 0.1–0.3, and
+// a person talking over a loud echo up to 0.57: the 0.6 bar takes only clear echoes, so the person
+// is never dropped for it.
 const OUT_RATE = 24000;
 
 /** What it says when the agent starts working before it has said anything. */
@@ -193,6 +218,7 @@ export const HERE = ["I'm here.", "Yes, I'm listening.", "I'm here, go ahead.", 
 export const BYE = "I'll stop listening for now.";
 /** A request while the agent is in the middle of acting: it's done next. */
 export const QUEUED = ["Okay, right after this.", "Got it, I'll do that next.", "Sure, after this one.", "Noted, that's next."];
+export const PHRASES: Record<PhraseKind, readonly string[]> = { ack: ACKS, still: STILL, waiting: WAITING, catchingUp: CATCHING_UP, here: HERE, queued: QUEUED };
 
 
 export class VoiceEngine {
@@ -259,6 +285,14 @@ export class VoiceEngine {
 		return p;
 	}
 
+	/** A phrase of this kind, the person's own or the built-in ones; null when it's switched off. */
+	phrase(kind: PhraseKind): string | null {
+		const say = { ack: this.config.ack, still: this.config.sayStill, waiting: this.config.sayWaiting, catchingUp: this.config.sayCatchingUp, here: this.config.sayHere, queued: this.config.sayQueued }[kind];
+		if (!say) return null;
+		const own = this.config.phrases[kind];
+		return this.pick(own?.length ? own : PHRASES[kind]);
+	}
+
 	update(config: Partial<EngineConfig>) {
 		this.config = { ...this.config, ...config };
 		this.applyTurnOptions();
@@ -320,7 +354,7 @@ export class VoiceEngine {
 	/** Speech while the voice plays (or just after) that is mostly its own words. `over`: it began while the voice played. */
 	private echo(text: string, over: boolean): boolean {
 		const now = this.now();
-		if (!over && !this.outstanding.size && now - this.lastPlayedAt > ECHO_MS) return false;
+		if (!over && !this.outstanding.size && now - this.lastPlayedAt > this.config.echoMs) return false;
 		this.said = this.said.filter((s) => now - s.at < 60_000);
 		const said = [...this.said.map((s) => s.text), ...[...(this.current?.phrases.values() ?? [])].map((p) => p.text)].join(" ");
 		return echoes(text, said, { over });
@@ -334,7 +368,7 @@ export class VoiceEngine {
 		const c = rate === RATE ? chunk : resample(chunk, rate, RATE);
 		o.audio.push(c);
 		o.samples += c.length;
-		if (o.samples < OWN_SECONDS * RATE) return;
+		if (o.samples < this.config.ownSeconds * RATE) return;
 		o.embedding = true;
 		void encoder
 			.embed(concat(o.audio))
@@ -360,7 +394,7 @@ export class VoiceEngine {
 
 	/** The voice's own sound, clearly: speech over it that is its echo, whatever words were made of it. */
 	private isOwn(score: number | null) {
-		return score !== null && score >= OWN_VOICE;
+		return score !== null && score >= this.config.ownVoice;
 	}
 
 	/**
@@ -468,7 +502,7 @@ export class VoiceEngine {
 				this.overBye = this.byeClip !== null;
 				this.touch();
 				this.speechStartAt = this.now();
-				this.over = this.outstanding.size > 0 || this.speechStartAt - this.lastPlayedAt <= OVER_MS;
+				this.over = this.outstanding.size > 0 || this.speechStartAt - this.lastPlayedAt <= this.config.overMs;
 				if (this.busy) {
 					this.tentative = { startClock: e.atMs };
 				} else this.tentative = null;
@@ -507,7 +541,7 @@ export class VoiceEngine {
 			// Not over an answer's first moments (its echo, before the phone's echo cancelling has
 			// settled), and not when it sounds like the voice itself: those wait until they're heard.
 			const audio = this.detector.currentAudio();
-			const early = this.speechStartAt - this.playingSince < FIRST_PHRASE_MS;
+			const early = this.speechStartAt - this.playingSince < this.config.firstPhraseMs;
 			if (!early && (await this.soundsLikeMe(audio)) && !this.isOwn(await this.ownScore(audio))) this.interrupt("barge-in");
 		}
 		this.show();
@@ -583,7 +617,7 @@ export class VoiceEngine {
 		// A few words over the voice's first moments: most likely its own (a phone's echo, heard as
 		// other words), and the person has hardly heard anything to react to. Not answered, with a note.
 		// (Not over the goodbye: that's the moment to say "wait, one more".)
-		if (over && !t.overBye && !resumed && heard.kind === "request" && !mine && t.startAt - this.playingSince < FIRST_PHRASE_MS && normalizeWords(text).length <= FIRST_PHRASE_WORDS) heard = { kind: "fragment", reason: "a few words over the voice's first moments" };
+		if (over && !t.overBye && !resumed && heard.kind === "request" && !mine && t.startAt - this.playingSince < this.config.firstPhraseMs && normalizeWords(text).length <= this.config.firstPhraseWords) heard = { kind: "fragment", reason: "a few words over the voice's first moments" };
 		// "Stop" works for anyone: stopping is harmless, and a missed "stop" is the worst miss.
 		if (speaker && speaker.score < speaker.threshold && heard.kind !== "empty" && heard.kind !== "stop") heard = { kind: "not-me", reason: "doesn't sound like you" };
 		// A continuation is judged together with what came before ("…please. What" + "is it?").
@@ -593,7 +627,7 @@ export class VoiceEngine {
 			// "Are you there?" (in your voice) right after a turn the voice check refused: that turn
 			// was most likely yours, so it's answered now.
 			const last = [...this.refused].at(-1);
-			if (last && !this.busy && this.now() - last[1].at < REFUSED_RECENT_MS) {
+			if (last && !this.busy && this.now() - last[1].at < this.config.refusedRecentMs) {
 				this.overrule(last[0]);
 				return;
 			}
@@ -625,7 +659,8 @@ export class VoiceEngine {
 		const cur = this.current;
 		if (!resumed && cur && !cur.done && cur.acting && !cur.audibleAt) {
 			this.queued = { id, text: said, audio, endClock, base, speaker };
-			cur.say?.(this.pick(QUEUED));
+			const p = this.phrase("queued");
+			if (p) cur.say?.(p);
 			return;
 		}
 		if (this.busy) this.interrupt(resumed ? "resumed" : "barge-in");
@@ -712,13 +747,19 @@ export class VoiceEngine {
 		const still = setInterval(() => {
 			if (answered || abort.signal.aborted || this.waiting || queue.length || this.outstanding.size) return;
 			if (!said && this.config.ack) {
-				if (performance.now() - t0 >= this.config.ackAfterMs) say(this.pick(ACKS), true);
+				if (performance.now() - t0 >= this.config.ackAfterMs) {
+					const p = this.phrase("ack");
+					if (p) say(p, true);
+				}
 				return;
 			}
-			if (performance.now() - lastProgress < (stills ? this.config.stillAgainMs : this.config.stillFirstMs)) return;
+			const every = stills ? this.config.stillAgainMs : this.config.stillFirstMs;
+			if (every <= 0 || performance.now() - lastProgress < every) return;
+			const p = this.phrase("still");
+			if (!p) return;
 			stills++;
-			say(this.pick(STILL), true);
-		}, 500);
+			say(p, true);
+		}, 100);
 		let answer = "";
 		try {
 			for await (const e of this.d.answer(live.text, { signal: abort.signal, continues: !!live.continues })) {
@@ -728,11 +769,17 @@ export class VoiceEngine {
 					for (const p of splitter.push(e.text)) say(p);
 				} else if (e.kind === "tool") {
 					live.acting = true;
-					if (this.config.ack && !said && ++tools >= 2) say(this.pick(ACKS), true);
+					if (this.config.ack && this.config.ackTools > 0 && !said && ++tools >= this.config.ackTools) {
+						const p = this.phrase("ack");
+						if (p) say(p, true);
+					}
 				} else if (e.kind === "catching-up") {
 					if (e.on && !this.catchingUp) {
-						say(this.pick(CATCHING_UP), true);
-						stills = 1; // it said why it's quiet: the next reminder waits the longer interval
+						const p = this.phrase("catchingUp");
+						if (p) {
+							say(p, true);
+							stills = 1; // it said why it's quiet: the next reminder waits the longer interval
+						}
 					}
 					this.catchingUp = e.on;
 					this.show();
@@ -744,7 +791,8 @@ export class VoiceEngine {
 						// Once per wait (and not again within 20 s): the person may not be looking.
 						if (performance.now() - toldWaiting > 20_000) {
 							toldWaiting = performance.now();
-							say(this.pick(WAITING), true);
+							const p = this.phrase("waiting");
+							if (p) say(p, true);
 						}
 					} else lastProgress = performance.now();
 					this.show();
@@ -780,8 +828,13 @@ export class VoiceEngine {
 	private checkIn() {
 		if (this.outstanding.size) return; // it's talking: that answers it
 		const cur = this.current;
-		if (cur && !cur.done && cur.say) cur.say(this.pick(STILL));
-		else void this.speakLocal(this.pick(HERE));
+		if (cur && !cur.done && cur.say) {
+			const p = this.phrase("still");
+			if (p) cur.say(p);
+		} else {
+			const p = this.phrase("here");
+			if (p) void this.speakLocal(p);
+		}
 	}
 
 	/** Says something of its own outside an answer. */
