@@ -127,7 +127,10 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
   Completions, Responses or Anthropic Messages. The three API modules are imported up front: a
   bundled lazy import left pi-ai's telemetry uninitialized. The process replaces `fetch` with one
   that refuses every address but the configured server's origin and adds the extra fields
-  (`serverFetch`).
+  (`serverFetch`). Before those it adds the agent's own (`requestDefaults`): `temperature: 0`
+  for a server on this Mac with thinking off, where a model's chat temperature made it call
+  tools less reliably (`LOCAL_TEMPERATURE` has the measurements). The person's extra fields
+  replace it.
 - **Chats** (`agent.ts`) are pi-durable conversations:
   - Each is stored as JSONL in `STATE/<session id>/`, or in memory without `STATE`, which also
     turns off `loadSession`.
@@ -140,8 +143,8 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     every chat so the server's prompt cache serves it (and the tools after it) to each new chat.
     Nothing time-dependent goes in it: each message carries when it was sent (`sentAt`). It
     starts with `ROLE` (`prompt.ts`): who the assistant is, how to work (no words before or
-    between tool calls, as few calls as it takes, a row named by the person's words, no read to
-    check a change, ask when words fit several things) and how to answer (one to three sentences,
+    between tool calls, as few calls as it takes, no read to check a change, ask when words fit
+    several things; what the tools can do in one call is ToolBelt's to say, in its instructions) and how to answer (one to three sentences,
     the result first). ToolBelt's instructions follow. The first message carries no preamble
     (`introFor`). The wording is for a local model, which reads some 350 tokens a second and
     writes some 30: an answer's time is the words it writes and the number of its requests.

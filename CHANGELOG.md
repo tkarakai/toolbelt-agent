@@ -6,6 +6,7 @@
 - When Direct can't get a step right and keeps trying the same thing, it now stops after a few tries and says what ToolBelt refused, instead of working to its step limit and answering nothing.
 - After a long chat is summarized, Direct keeps the figures and decisions you mentioned, and finds a task again by its title. It used to go by a remembered number, which could be the wrong task.
 - When a request fits more than one thing, Direct asks which you mean more often than before.
+- With a model on this Mac and thinking off, Direct now asks for the likeliest answer (temperature 0) instead of the server's chat setting. In tests with Qwen 3.8 27B that halved the calls ToolBelt refused, at the same speed. Settings → Extra request fields sets another, such as `{"temperature": 0.6}`.
 
 ## 0.6.1 — 2026-12-07
 - Voice on a phone: the assistant is much less likely to take its own voice for yours. Over the phone's speaker, its first words could come back as a few garbled ones ("There are 14 open items" heard as "There are open. Four open items oldest."), cut the answer short and be answered as a question. Speech that starts while it's talking is now compared with what it's saying more loosely, the voice knows its own sound and ignores speech that clearly is it, and in the first two seconds after it starts talking, long speech doesn't stop it until it's been heard and a few stray words get no answer (you see "Not answered"). "Stop" still stops it at once. Headphones, or turning on **Only answer me**, avoid the echo altogether.

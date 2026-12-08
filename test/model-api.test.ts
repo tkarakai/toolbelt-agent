@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { autoApi, destination, ENV, extraFields, fitContext, isLocal, listModels, pingModel, preset, readConfig, sameModel, substitution } from "../src/model-api/config";
-import { piModel, serverFetch } from "../src/model-api/models";
+import { piModel, requestDefaults, serverFetch } from "../src/model-api/models";
 import { ModelApiServer } from "../src/model-api/server";
 import { REPEATED, stable } from "../src/model-api/agent";
 import { ALREADY_READ, ROLE, toolsForModel } from "../src/model-api/prompt";
@@ -156,9 +156,19 @@ describe("only the configured server", () => {
 		}) as typeof fetch;
 		const f = serverFetch(readConfig({ [ENV.preset]: "omlx", [ENV.model]: "m", [ENV.extra]: '{"top_k": 20, "max_tokens": 1}' }), inner);
 		await f("http://127.0.0.1:8000/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", max_tokens: 500 }) });
-		expect(JSON.parse(seen[0]!.body)).toEqual({ top_k: 20, max_tokens: 500, model: "m" });
+		// A model on this Mac that isn't thinking also gets the agent's temperature.
+		expect(JSON.parse(seen[0]!.body)).toEqual({ temperature: 0, top_k: 20, max_tokens: 500, model: "m" });
 		await expect(f("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only talks to http:\/\/127.0.0.1:8000/);
 		expect(seen).toHaveLength(1);
+	});
+
+	test("temperature 0 for a model on this Mac that isn't thinking, unless the person sets one", () => {
+		const local = { [ENV.preset]: "omlx", [ENV.model]: "m" };
+		expect(requestDefaults(readConfig(local))).toEqual({ temperature: 0 });
+		expect(requestDefaults(readConfig({ ...local, [ENV.thinking]: "medium" }))).toEqual({});
+		expect(requestDefaults(readConfig({ [ENV.preset]: "other", [ENV.url]: "https://openrouter.ai/api/v1", [ENV.model]: "m" }))).toEqual({});
+		const f = serverFetch(readConfig({ ...local, [ENV.extra]: '{"temperature": 0.6}' }), (async (_i: unknown, init?: RequestInit) => new Response(String(init?.body))) as typeof fetch);
+		return f("http://127.0.0.1:8000/v1/chat/completions", { method: "POST", body: "{}" }).then(async (r) => expect(await r.json()).toEqual({ temperature: 0.6 }));
 	});
 });
 

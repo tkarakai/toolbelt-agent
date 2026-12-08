@@ -598,7 +598,7 @@ function modelApiView(s: ViewState, m: ModelApiSettings): Node[] {
 							description: "Long chats are summarized when you're not waiting. A small, fast model on the same server makes it quicker.",
 						},
 						{ type: "textarea", id: "instructions", label: "Extra instructions", value: m.instructions, placeholder: "Answer in Hungarian.", rows: 2, description: "Added after ToolBelt's own." },
-						{ type: "textarea", id: "extra", label: "Extra request fields", value: m.extra, placeholder: '{"top_k": 20}', rows: 2, description: "A JSON object added to every request, for server-specific options. It can't set the model, messages or tools." },
+						{ type: "textarea", id: "extra", label: "Extra request fields", value: m.extra, placeholder: '{"top_k": 20}', rows: 2, description: "A JSON object added to every request, for server-specific options. It can't set the model, messages or tools. A model on this Mac with thinking off answers at temperature 0 unless you set one here." },
 					],
 				},
 			],
