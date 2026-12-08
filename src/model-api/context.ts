@@ -14,19 +14,39 @@ export const reserveTokens = (context: number) => Math.min(16_384, Math.floor(co
 export const SUMMARY_TOKENS = 600;
 
 type Block = { type: string; text?: string; id?: string; name?: string; arguments?: unknown };
-type AnyMessage = Message & { content?: unknown; toolCallId?: string; toolName?: string };
+type AnyMessage = Message & { content?: unknown; toolCallId?: string; toolName?: string; isError?: boolean };
 
-/** The screen a `read_screen` call read: plugin, screen and which copy (the person's, or the agent's acting one). */
+/**
+ * What a `read_screen` call read: the plugin, the screen, which copy (the person's, or the agent's
+ * acting one) and which part of it (one row, a table, a page, a view). Two reads are the same read
+ * only when all of these agree: a read of another row or page replaces nothing.
+ */
 function screenOf(args: unknown): string | null {
-	const a = (args ?? {}) as { plugin?: unknown; screen?: unknown; acting?: unknown };
+	const a = (args ?? {}) as Record<string, unknown>;
 	if (typeof a.plugin !== "string") return null;
-	return `${a.plugin}\n${typeof a.screen === "string" ? a.screen : ""}\n${a.acting === true ? "acting" : "view"}`;
+	const { plugin, screen, acting, format: _format, ...part } = a;
+	return `${plugin}\n${typeof screen === "string" ? screen : ""}\n${acting === true ? "acting" : "view"}\n${stable(part)}`;
+}
+
+/** JSON with keys in order, so the same arguments in any order read the same. */
+export function stable(value: unknown): string {
+	if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+	if (value && typeof value === "object") {
+		const o = value as Record<string, unknown>;
+		return `{${Object.keys(o)
+			.sort()
+			.map((k) => `${JSON.stringify(k)}:${stable(o[k])}`)
+			.join(",")}}`;
+	}
+	return JSON.stringify(value) ?? "null";
 }
 
 /**
- * Requests leave out a screen read that a later read of the same screen (same plugin, screen and
- * copy) replaced within the same turn (before the person's next message): the newer read shows
- * everything as of later. Agents often read a screen, act on it, and read it again in one turn.
+ * Requests leave out a screen read that a later read of the same thing (same plugin, screen, copy,
+ * row, page and view) replaced within the same turn (before the person's next message): the newer
+ * read shows it as of later. Agents often read a screen, act on it, and read it again in one turn.
+ * A read of something else on the screen (another row, another page) replaces nothing: leaving one
+ * row's read out when the next row is read makes a model read the two in turns until its steps run out.
  *
  * Only within a turn, because the decision must never change later: leaving a read out changes the
  * prompt from that read on, and the server then works through everything after it again once (a
@@ -46,12 +66,13 @@ export function pruneStaleReads(messages: readonly Message[]): Message[] {
 	}
 	const latest = new Map<string, string>(); // screen and turn → the call id of its newest read
 	for (const m of messages as AnyMessage[]) {
-		const r = m.role === "toolResult" && m.toolCallId ? reads.get(m.toolCallId) : undefined;
+		// A read that failed or wasn't sent again replaces nothing.
+		const r = m.role === "toolResult" && m.toolCallId && !(m as { isError?: boolean }).isError ? reads.get(m.toolCallId) : undefined;
 		if (r) latest.set(`${r.turn}\n${r.screen}`, m.toolCallId!);
 	}
 	let changed = false;
 	const out = (messages as AnyMessage[]).map((m) => {
-		const r = m.role === "toolResult" && m.toolCallId ? reads.get(m.toolCallId) : undefined;
+		const r = m.role === "toolResult" && m.toolCallId && !(m as { isError?: boolean }).isError ? reads.get(m.toolCallId) : undefined;
 		if (!r || latest.get(`${r.turn}\n${r.screen}`) === m.toolCallId) return m;
 		changed = true;
 		const [plugin, name, copy] = r.screen.split("\n");
@@ -78,8 +99,8 @@ export function transcript(messages: readonly Message[]): string {
 	return lines.join("\n");
 }
 
-export const SUMMARY_PROMPT = `You keep notes for an assistant inside ToolBelt, a Mac app whose plugins show the person's tasks, software updates, processes and more. Summarize the conversation below so the assistant can carry on without it. Write at most 250 words of plain text:
-- What the person wants, in their words where it matters.
-- What was done: changes made in ToolBelt (plugin, screen, row ids, values), and what was refused or failed.
-- Facts found that are still needed (ids, names, counts), and open questions.
-Don't include screen contents that can be read again, greetings or the assistant's phrasing.`;
+export const SUMMARY_PROMPT = `You keep notes for an assistant inside ToolBelt, a Mac app whose plugins show the person's tasks, software updates, processes and more. Summarize the conversation below so the assistant can carry on without it. Write at most 300 words of plain text, in this order:
+- Facts and decisions: what the person said, decided or was told that they may ask about again, with every name, number, date and amount exactly as given ("we are 30 people", "Lakeside Lodge holds 40 and costs $3,800").
+- Changes made in ToolBelt, a line each: the plugin, the row by its full title (with its number when it shows one, "#12 Renew passport") and what changed. Then what was refused or failed, and why.
+- What the person is doing now, and anything left open.
+Name rows by their titles, never by an id alone: the assistant finds a row again by its title. Leave out screen contents that can be read again, greetings and the assistant's phrasing.`;

@@ -208,7 +208,8 @@ test("prepare opens the Model API agent's session before the first question, whi
 	expect(s.chat.messages).toEqual([]);
 	await s.ask("What's overdue?");
 	expect(agent.sent.filter((m) => m.method === "session/new")).toHaveLength(1);
-	expect(prompts[0]).toEqual([{ type: "text", text: PREAMBLE }, { type: "text", text: `${SENT}\n\nWhat's overdue?` }]);
+	// No preamble: the Model API agent's system prompt says who it is and how to work.
+	expect(prompts[0]).toEqual([{ type: "text", text: `${SENT}\n\nWhat's overdue?` }]);
 	// A session that was asked something is kept: the saved chat reopens it.
 	s.reset();
 	expect(discarded).toEqual([]);

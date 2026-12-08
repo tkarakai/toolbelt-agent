@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { autoApi, destination, ENV, extraFields, fitContext, isLocal, listModels, pingModel, preset, readConfig, sameModel, substitution } from "../src/model-api/config";
-import { piModel, serverFetch } from "../src/model-api/models";
+import { piModel, requestDefaults, serverFetch } from "../src/model-api/models";
 import { ModelApiServer } from "../src/model-api/server";
 import { REPEATED, stable } from "../src/model-api/agent";
+import { ALREADY_READ, ROLE, toolsForModel } from "../src/model-api/prompt";
 import { sweepUnusedSessions } from "../src/session";
 import { fakeMcp, fakeModelServer } from "./model-api-fakes";
 
@@ -155,9 +156,19 @@ describe("only the configured server", () => {
 		}) as typeof fetch;
 		const f = serverFetch(readConfig({ [ENV.preset]: "omlx", [ENV.model]: "m", [ENV.extra]: '{"top_k": 20, "max_tokens": 1}' }), inner);
 		await f("http://127.0.0.1:8000/v1/chat/completions", { method: "POST", body: JSON.stringify({ model: "m", max_tokens: 500 }) });
-		expect(JSON.parse(seen[0]!.body)).toEqual({ top_k: 20, max_tokens: 500, model: "m" });
+		// A model on this Mac that isn't thinking also gets the agent's temperature.
+		expect(JSON.parse(seen[0]!.body)).toEqual({ temperature: 0, top_k: 20, max_tokens: 500, model: "m" });
 		await expect(f("https://api.anthropic.com/v1/messages", { method: "POST", body: "{}" })).rejects.toThrow(/only talks to http:\/\/127.0.0.1:8000/);
 		expect(seen).toHaveLength(1);
+	});
+
+	test("temperature 0 for a model on this Mac that isn't thinking, unless the person sets one", () => {
+		const local = { [ENV.preset]: "omlx", [ENV.model]: "m" };
+		expect(requestDefaults(readConfig(local))).toEqual({ temperature: 0 });
+		expect(requestDefaults(readConfig({ ...local, [ENV.thinking]: "medium" }))).toEqual({});
+		expect(requestDefaults(readConfig({ [ENV.preset]: "other", [ENV.url]: "https://openrouter.ai/api/v1", [ENV.model]: "m" }))).toEqual({});
+		const f = serverFetch(readConfig({ ...local, [ENV.extra]: '{"temperature": 0.6}' }), (async (_i: unknown, init?: RequestInit) => new Response(String(init?.body))) as typeof fetch);
+		return f("http://127.0.0.1:8000/v1/chat/completions", { method: "POST", body: "{}" }).then(async (r) => expect(await r.json()).toEqual({ temperature: 0.6 }));
 	});
 });
 
@@ -194,6 +205,8 @@ describe.each([
 		expect(requests).toHaveLength(2);
 		const first = JSON.stringify(requests[0]!.body);
 		expect(first).toContain("Read a screen before answering"); // ToolBelt's instructions
+		expect(first).toContain("You are the assistant inside ToolBelt"); // and the plugin's, before them
+		expect(first.indexOf("You are the assistant inside ToolBelt")).toBeLessThan(first.indexOf("Read a screen before answering"));
 		expect(first).toContain("read_screen");
 		if (api === "messages") expect(requests[0]!.headers["x-api-key"]).toBe("secret-key");
 		else expect(requests[0]!.headers.authorization).toBe("Bearer secret-key");
@@ -225,6 +238,53 @@ describe("conversations", () => {
 		rounds.toolRounds = 4;
 		await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Try again." }] });
 		expect(calls).toHaveLength(2);
+	});
+
+	// A model made a refused call ten more times, to its step limit, and answered nothing.
+	test("an answer that keeps repeating a refused call is stopped and says what was in the way", async () => {
+		const fake = fakeModelServer({ toolRounds: 9 });
+		cleanup.push(fake.stop);
+		const calls: { name: string; args: unknown }[] = [];
+		const refusal = 'This screen has no filter "Project [label:1]".';
+		const c = client(env(fake.url, { [ENV.api]: "chat" }), calls, undefined, refusal);
+		await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		expect(await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Show my Finance tasks." }] })).toEqual({ stopReason: "end_turn" });
+		expect(calls).toHaveLength(1);
+		// The first call and three repeats, not nine.
+		expect(c.updates().filter((u) => u.sessionUpdate === "tool_call").length).toBeLessThanOrEqual(4);
+		const said = c.updates().filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => (u.content as { text: string }).text).join("");
+		expect(said).toContain(`I couldn't do that: ToolBelt refused what I tried, and I had nothing else to try. It said: ${refusal}`);
+	});
+
+	// A model read two rows in turns until its steps ran out, with no answer.
+	test("a read made again though nothing changed isn't sent: the model is told to use what it has", async () => {
+		const rounds = { toolRounds: 3 };
+		const fake = fakeModelServer(rounds);
+		cleanup.push(fake.stop);
+		const calls: { name: string; args: unknown }[] = [];
+		const c = client(env(fake.url, { [ENV.api]: "chat" }), calls);
+		await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		expect(await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "What's overdue?" }] })).toEqual({ stopReason: "end_turn" });
+		expect(calls).toHaveLength(1);
+		const again = c.updates().filter((u) => u.sessionUpdate === "tool_call_update" && u.status === "failed").map((u) => u.rawOutput as string);
+		expect(again).toEqual([ALREADY_READ, ALREADY_READ]);
+		// The next question reads again: things may have changed.
+		rounds.toolRounds = 4;
+		await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "And now?" }] });
+		expect(calls).toHaveLength(2);
+	});
+
+	test("the model's tools leave out the parameters it has no use for", () => {
+		const tools = [
+			{ name: "read_screen", inputSchema: { type: "object", properties: { plugin: { type: "string" }, format: { type: "string" } }, required: ["plugin", "format"] } },
+			{ name: "toolbelt_status", inputSchema: { type: "object", properties: {} } },
+		];
+		const [read, status] = toolsForModel(tools);
+		expect(read!.inputSchema).toEqual({ type: "object", properties: { plugin: { type: "string" } }, required: ["plugin"] });
+		expect(status).toBe(tools[1]!);
+		expect(ROLE).toContain("write nothing before a tool call");
 	});
 
 	test("the same arguments in another order are the same call", () => {
