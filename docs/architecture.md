@@ -143,8 +143,10 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     every chat so the server's prompt cache serves it (and the tools after it) to each new chat.
     Nothing time-dependent goes in it: each message carries when it was sent (`sentAt`). It
     starts with `ROLE` (`prompt.ts`): who the assistant is, how to work (no words before or
-    between tool calls, as few calls as it takes, no read to check a change, ask when words fit
-    several things; what the tools can do in one call is ToolBelt's to say, in its instructions) and how to answer (one to three sentences,
+    between tool calls, as few calls as it takes, no read to check a change, a row named by the
+    person's words and not by a remembered id, ask when words fit several rows; what else the
+    tools do in one call is ToolBelt's to say, in its instructions. A ToolBelt that doesn't take
+    a row by its title refuses the words with the row's ids, which costs one call) and how to answer (one to three sentences,
     the result first). ToolBelt's instructions follow. The first message carries no preamble
     (`introFor`). The wording is for a local model, which reads some 350 tokens a second and
     writes some 30: an answer's time is the words it writes and the number of its requests.

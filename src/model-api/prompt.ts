@@ -4,8 +4,10 @@
 //
 // It's written for a small local model, where time goes to the words it writes (some 30 a second)
 // far more than to those it reads: so no words between tool calls, few calls, short answers.
-// What ToolBelt's tools can do (a row by its title, a dialog in one call) is ToolBelt's to say, in
-// its own instructions: this text holds for any ToolBelt the plugin runs in.
+// What ToolBelt's tools can do in one call (a dialog filled and submitted) is ToolBelt's to say,
+// in its own instructions. One thing here leans on ToolBelt: a row named by the person's words. A
+// ToolBelt that doesn't take that refuses the words with the row's ids, at the cost of one call;
+// going by a remembered id instead changed the wrong row.
 import type { McpTool } from "./mcp";
 
 export const ROLE = `You are the assistant inside ToolBelt, a Mac app. The person is looking at ToolBelt while they talk to you, typing or speaking. ToolBelt's tools are all you have: no files, no shell, no web.
