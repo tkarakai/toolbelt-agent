@@ -170,6 +170,11 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
   same arguments, while one prompt is answered and nothing was changed since, isn't sent: it
   fails with `ALREADY_READ`, which tells the model to use the result it has. A change
   (`run_action`, `fill_form`) and the next prompt start over.
+- **An answer that keeps repeating is stopped** (`repeated`, `MAX_REPEATS`): past two calls that
+  weren't sent (a failed call again, or a read again), the model isn't going to change course: it
+  repeats to its step limit, each call a wait, and then answers nothing. The run is aborted and
+  the person gets one sentence instead (`Chat.gaveUp`): what ToolBelt refused, in its words, or
+  that the answer got stuck. The prompt ends as `end_turn`.
 - **Long chats** (`context.ts`, hooks installed with the tools). The aim is that a summary never
   happens while the person waits, and costs little when it does:
   - *Superseded screen reads* (`pruneStaleReads`, a `beforeRequest` hook): a request leaves out a
@@ -191,7 +196,10 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     aborts a compaction in progress, and its summary request with it.
   - *Short summaries* (a `beforeCompact` hook, `summarize`): at most `SUMMARY_TOKENS` (600) from a
     plain transcript of the leaner context (`transcript`: tool results cut to 600 characters,
-    thinking left out) with `SUMMARY_PROMPT`, by `SUMMARY_MODEL` when set. A failure lets pi-durable
+    thinking left out) with `SUMMARY_PROMPT`, by `SUMMARY_MODEL` when set. The prompt asks first
+    for what the person said, decided or was told, with figures exactly as given, then for the
+    changes made, and for rows by their titles, never an id alone: after a summary that kept ids,
+    a model changed the wrong row from an id it remembered. A failure lets pi-durable
     write its own. About 5–7 s with Qwen 3.8 27B, against about 30 s before.
   - *Warming the cache* (`warm`, local servers): a throwaway fork of the chat at its newest entry
     submits one input; a `beforeProviderRequest` hook (`warmUp`) asks for a single token and, over

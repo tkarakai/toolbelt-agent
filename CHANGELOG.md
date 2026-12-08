@@ -3,7 +3,9 @@
 ## Unreleased
 - Direct answers faster and in fewer words. It no longer writes what it is about to do before each step, it names a row by your words instead of looking up its id first, and it doesn't read a screen again to check a change it just made. Answers are one to three sentences, starting with the result. With a ToolBelt that has the matching changes, a change such as adding a note or setting a due date takes about 5 to 15 seconds with Qwen 3.8 27B on a Mac, where it took 20 seconds to over a minute.
 - Fixed Direct sometimes working until its step limit and answering nothing when a request involved two rows ("settle both"): reading the second row dropped the first from what the model saw, so it read them in turns. Reads of different rows, pages or views are now all kept, and a read made again with nothing changed isn't sent.
-- When a request fits more than one thing, Direct asks which you mean instead of picking one.
+- When Direct can't get a step right and keeps trying the same thing, it now stops after a few tries and says what ToolBelt refused, instead of working to its step limit and answering nothing.
+- After a long chat is summarized, Direct keeps the figures and decisions you mentioned, and finds a task again by its title. It used to go by a remembered number, which could be the wrong task.
+- When a request fits more than one thing, Direct asks which you mean more often than before.
 
 ## 0.6.1 — 2026-12-07
 - Voice on a phone: the assistant is much less likely to take its own voice for yours. Over the phone's speaker, its first words could come back as a few garbled ones ("There are 14 open items" heard as "There are open. Four open items oldest."), cut the answer short and be answered as a question. Speech that starts while it's talking is now compared with what it's saying more loosely, the voice knows its own sound and ignores speech that clearly is it, and in the first two seconds after it starts talking, long speech doesn't stop it until it's been heard and a few stray words get no answer (you see "Not answered"). "Stop" still stops it at once. Headphones, or turning on **Only answer me**, avoid the echo altogether.
