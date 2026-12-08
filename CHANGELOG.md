@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.6.1 — 2026-12-07
 - Voice on a phone: the assistant is much less likely to take its own voice for yours. Over the phone's speaker, its first words could come back as a few garbled ones ("There are 14 open items" heard as "There are open. Four open items oldest."), cut the answer short and be answered as a question. Speech that starts while it's talking is now compared with what it's saying more loosely, the voice knows its own sound and ignores speech that clearly is it, and in the first two seconds after it starts talking, long speech doesn't stop it until it's been heard and a few stray words get no answer (you see "Not answered"). "Stop" still stops it at once. Headphones, or turning on **Only answer me**, avoid the echo altogether.
 - The first spoken question is answered sooner: as you start talking, Direct's model on this Mac and the server's speech models are asked to load, instead of when your first sentence ends (half a minute for a large model).
 - Direct no longer repeats a change ToolBelt refused, word for word: the same call a second time isn't sent, and the model is told to change what the refusal names or say what's in the way. A small model could make the same refused call three times, each a wait.
