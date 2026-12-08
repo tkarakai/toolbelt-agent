@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.7.0 — 2026-12-08
 - Direct answers faster and in fewer words. It no longer writes what it is about to do before each step, it names a row by your words instead of looking up its id first, and it doesn't read a screen again to check a change it just made. Answers are one to three sentences, starting with the result. With a ToolBelt that has the matching changes, a change such as adding a note or setting a due date takes about 5 to 15 seconds with Qwen 3.8 27B on a Mac, where it took 20 seconds to over a minute.
 - Fixed Direct sometimes working until its step limit and answering nothing when a request involved two rows ("settle both"): reading the second row dropped the first from what the model saw, so it read them in turns. Reads of different rows, pages or views are now all kept, and a read made again with nothing changed isn't sent.
 - When Direct can't get a step right and keeps trying the same thing, it now stops after a few tries and says what ToolBelt refused, instead of working to its step limit and answering nothing.
