@@ -27,6 +27,15 @@ In plugins the person lets agents act on, \`read_screen\` lists each action and 
 You have no other tools here: no files, no shell, no web. Keep answers short and concrete.`;
 
 /**
+ * What an agent is told before the person's first question: `PREAMBLE`, except for the Direct
+ * agent (`model-api`), whose own system prompt says it (`model-api/prompt.ts`), where the
+ * server's prompt cache keeps it for every chat.
+ */
+export function introFor(agent: string | null): string {
+	return agent === "model-api" ? "" : PREAMBLE;
+}
+
+/**
  * What a spoken question carries for the agent (voice, `ui.voice`): the words were transcribed and
  * the answer is read aloud, so it should be short and plain.
  */
@@ -127,7 +136,7 @@ export class AgentSession {
 			const { client, sessionId } = await this.connect();
 			this.status = "working";
 			this.o.changed();
-			const intro = this.told ? [] : [{ type: "text", text: PREAMBLE }];
+			const intro = this.told || !introFor(this.agentId) ? [] : [{ type: "text", text: introFor(this.agentId) }];
 			if (this.recap) intro.push({ type: "text", text: this.recap });
 			// Every message says when it was sent: a chat can be picked up again days later.
 			const prompt = [...intro, { type: "text", text: `${sentAt(this.o.now?.() ?? new Date())}\n\n${o.spoken ? `${SPOKEN}\n\n` : ""}${text.trim()}` }];

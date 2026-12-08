@@ -136,10 +136,17 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     `TOOLBELT_MODEL_API_*` variables. Each call asks for progress (`_meta.progressToken`);
     ToolBelt's progress while the call waits for the person's approval is reported as a
     `tool_call_update` with `_meta.toolbelt.progress`.
-  - The system prompt is ToolBelt's MCP instructions and the person's instructions, the same for
+  - The system prompt is the plugin's `ROLE`, ToolBelt's MCP instructions and the person's instructions, the same for
     every chat so the server's prompt cache serves it (and the tools after it) to each new chat.
-    Nothing time-dependent goes in it: each message carries when it was sent (`sentAt`). The
-    plugin's preamble arrives in the first message, as with every agent.
+    Nothing time-dependent goes in it: each message carries when it was sent (`sentAt`). It
+    starts with `ROLE` (`prompt.ts`): who the assistant is, how to work (no words before or
+    between tool calls, as few calls as it takes, a row named by the person's words, no read to
+    check a change, ask when words fit several things) and how to answer (one to three sentences,
+    the result first). ToolBelt's instructions follow. The first message carries no preamble
+    (`introFor`). The wording is for a local model, which reads some 350 tokens a second and
+    writes some 30: an answer's time is the words it writes and the number of its requests.
+  - The model's tools are ToolBelt's without the parameters it has no use for (`toolsForModel`:
+    `format`).
   - Partial answers and thinking are streamed from pi-durable's live state as
     `agent_message_chunk` and `agent_thought_chunk`. Tool calls are reported by the tools
     themselves (`tool_call` titled `toolbelt.<tool>`, then `tool_call_update`).
@@ -159,11 +166,17 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
   The same call again isn't sent: it fails at once with the first message and `REPEATED`, which
   tells the model to change what the message names or say what's in the way. Small models repeat
   a refused call word for word, and each one is a wait. The next prompt starts over.
+- **A read isn't repeated** (`Chat.read`, `ALREADY_READ`): a read-only call made again with the
+  same arguments, while one prompt is answered and nothing was changed since, isn't sent: it
+  fails with `ALREADY_READ`, which tells the model to use the result it has. A change
+  (`run_action`, `fill_form`) and the next prompt start over.
 - **Long chats** (`context.ts`, hooks installed with the tools). The aim is that a summary never
   happens while the person waits, and costs little when it does:
   - *Superseded screen reads* (`pruneStaleReads`, a `beforeRequest` hook): a request leaves out a
-    `read_screen` result that a later read of the same plugin, screen and copy replaced within the
-    same turn. Only within a turn, because the choice never changes afterwards: leaving a read out
+    `read_screen` result that a later read of the same thing (plugin, screen, copy, and the same
+    row, table, page and view) replaced within the same turn. A read of another row or page
+    replaces nothing: leaving out one row's read when the next row is read made a model read the
+    two in turns until its steps ran out. A failed read replaces nothing either. Only within a turn, because the choice never changes afterwards: leaving a read out
     changes the prompt from there on, and the server would work through everything after it again.
     The stored history keeps every read.
   - *Idle summaries* (`_toolbelt/idle`, an ACP extension method; `ModelApiAgent.idle`): the plugin
@@ -254,8 +267,9 @@ ignored (agents that log to stdout).
   `session/new` or `session/load`, when the reported modes aren't already `default`, the session
   asks for `session/set_mode` `default` (`CLAUDE_MODE`), where every tool call becomes a
   permission request (below).
-- The first prompt carries `PREAMBLE`, which tells the agent where it is and which Toolbelt tools
-  it has; follow-ups reuse the session. Every question starts with when it was sent (`sentAt`:
+- The first prompt carries `PREAMBLE` (`introFor`), which tells the agent where it is and which
+  Toolbelt tools it has; follow-ups reuse the session. Direct gets none: its system prompt says
+  it (`model-api/prompt.ts`). Every question starts with when it was sent (`sentAt`:
   "(Sent Friday, November 27, 2026 at 2:03 PM, Europe/Budapest.)"), since a chat can be picked up
   again days later.
 - Permission requests are allowed (`allow_once`) only for Toolbelt's MCP tools

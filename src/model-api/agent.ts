@@ -8,7 +8,8 @@ import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/n
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fitContext, isLocal, substitution, type Config } from "./config";
-import { IDLE_SUMMARY_SHARE, pruneStaleReads, reserveTokens, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
+import { IDLE_SUMMARY_SHARE, pruneStaleReads, reserveTokens, stable, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
+import { ALREADY_READ, CHANGING, ROLE, toolsForModel } from "./prompt";
 import { McpClient, type McpTool, type McpTransport } from "./mcp";
 import { piProvider, PROVIDER } from "./models";
 
@@ -43,6 +44,12 @@ type Chat = {
 	calls: number;
 	/** Calls that failed while answering this prompt, by tool and arguments: the same call isn't made again. */
 	failed: Map<string, string>;
+	/** Reads made while answering this prompt since the last change: the same read isn't made again. */
+	read: Set<string>;
+	/** Calls that weren't sent because they repeated one, while answering this prompt. */
+	repeats: number;
+	/** Set when the answer was stopped for repeating itself: what the person is told instead. */
+	gaveUp: string | null;
 	/** Why the answer being written was stopped: another model answered. Nothing more of it is shown. */
 	substituted: string | null;
 	/** The size of the last request, in tokens (its usage): what an idle summary is decided on. */
@@ -59,18 +66,10 @@ export type IdleResult = { summarized: boolean; ms?: number; warmed?: boolean; t
 /** Added to a failed call's message when the model makes the same call again. */
 export const REPEATED = "You made this exact call before and it failed with the message above, so it wasn't sent again. Change what the message says is wrong (names and values exactly as the message or read_screen lists them), or tell the person what's in the way.";
 
-/** A value as JSON with object keys in order, so the same arguments in another order compare equal. */
-export function stable(value: unknown): string {
-	if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
-	if (value && typeof value === "object") {
-		const o = value as Record<string, unknown>;
-		return `{${Object.keys(o)
-			.sort()
-			.map((k) => `${JSON.stringify(k)}:${stable(o[k])}`)
-			.join(",")}}`;
-	}
-	return JSON.stringify(value) ?? "null";
-}
+export { stable };
+
+/** How many calls that repeat one an answer may make before it's stopped. */
+export const MAX_REPEATS = 2;
 
 export class ModelApiAgent {
 	private chats = new Map<string, Chat>();
@@ -120,6 +119,9 @@ export class ModelApiAgent {
 		chat.sentText = chat.sentThought = "";
 		chat.substituted = null;
 		chat.failed.clear();
+		chat.read.clear();
+		chat.repeats = 0;
+		chat.gaveUp = null;
 		try {
 			const submission = await chat.root.submit({ type: "input", content: text }, context);
 			const settled = await submission.wait(context);
@@ -127,6 +129,11 @@ export class ModelApiAgent {
 			const page = await chat.root.entries({ order: "descending" } as never, 50, undefined, context);
 			for (const e of (page.items as unknown as Entry[]).reverse()) this.entry(chat, e);
 			if (chat.substituted) throw new Error(chat.substituted);
+			// Stopped for repeating a call: the person gets a plain answer instead of silence.
+			if (chat.gaveUp) {
+				report({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${chat.sentText ? "\n\n" : ""}${chat.gaveUp}` } });
+				return "end_turn";
+			}
 			if (settled.status === "done") return "end_turn";
 			const reason = (settled as { reason?: { reason?: string; detail?: string } | string }).reason;
 			const why = typeof reason === "string" ? reason : reason?.reason;
@@ -272,10 +279,12 @@ export class ModelApiAgent {
 			throw new Error(`Couldn't reach ToolBelt: ${(e as Error).message}`);
 		}
 		const tools = await mcp.tools();
-		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, failed: new Map<string, string>(), substituted: null, tokens: 0, compacting: false, idling: null } as unknown as Chat;
+		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, failed: new Map<string, string>(), read: new Set<string>(), repeats: 0, gaveUp: null, substituted: null, tokens: 0, compacting: false, idling: null } as unknown as Chat;
 		// The same for every chat, so the server's prompt cache serves it to each new chat too. The
 		// time isn't here: every message says when it was sent (the plugin's `sentAt`).
 		const sections = [
+			// Who it is and how to work and answer: the plugin's own part, first.
+			section("role", () => ROLE),
 			section("toolbelt", () => mcp.instructions || "ToolBelt's tools read what the person's ToolBelt plugins show, and act where the person lets agents act, asking them first."),
 			// Not "instructions": pi-durable keeps that key for an agent's own and refuses the extension.
 			...(c.instructions ? [section("person", () => c.instructions)] : []),
@@ -300,7 +309,7 @@ export class ModelApiAgent {
 				},
 			}),
 		];
-		registry.install(defineExtension({ name: "toolbelt", tools: tools.map((t) => this.tool(chat, t)), sections, hooks: hooks as never }));
+		registry.install(defineExtension({ name: "toolbelt", tools: toolsForModel(tools).map((t) => this.tool(chat, t)), sections, hooks: hooks as never }));
 		const models = createModels();
 		models.setProvider(piProvider(c));
 		let storage;
@@ -360,9 +369,17 @@ export class ModelApiAgent {
 				const key = `${t.name} ${stable(input)}`;
 				const before = chat.failed.get(key);
 				if (before !== undefined) {
+					this.repeated(chat, `I couldn't do that: ToolBelt refused what I tried, and I had nothing else to try. It said: ${before.split("\n")[0]}`);
 					const text = `${before}\n\n${REPEATED}`;
 					chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: "failed", content: [{ type: "content", content: { type: "text", text } }], rawOutput: text });
 					throw new Error(text);
+				}
+				// A read made again though nothing changed since (a small model does this in a loop until
+				// its steps run out): it isn't sent, and the model is told to use what it has.
+				if (!CHANGING.has(t.name) && chat.read.has(key)) {
+					this.repeated(chat, "I got stuck looking at the same thing again and again, so I stopped. Ask me again, in other words if you can.");
+					chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: "failed", content: [{ type: "content", content: { type: "text", text: ALREADY_READ } }], rawOutput: ALREADY_READ });
+					throw new Error(ALREADY_READ);
 				}
 				// ToolBelt's progress while the call waits for the person (an approval): shown on the call.
 				const r = await chat.mcp.call(t.name, input, (message) => chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress", _meta: { toolbelt: { progress: message } } }));
@@ -377,9 +394,23 @@ export class ModelApiAgent {
 					chat.failed.set(key, r.text);
 					throw new Error(r.text);
 				}
+				if (CHANGING.has(t.name)) chat.read.clear();
+				else chat.read.add(key);
 				return { output: [{ type: "text" as const, text: r.text }] };
 			},
 		});
+	}
+
+	/**
+	 * A call that wasn't sent because it repeated one. The model is told why and usually moves on;
+	 * past `MAX_REPEATS` it isn't going to (a small model repeats the same call until its steps run
+	 * out, each a wait, and then answers nothing), so the answer stops and says so.
+	 */
+	private repeated(chat: Chat, say: string) {
+		if (++chat.repeats <= MAX_REPEATS || chat.gaveUp) return;
+		chat.gaveUp = say;
+		this.o.log?.("stopped an answer that kept repeating a call");
+		void chat.root.abort(context).catch(() => {});
 	}
 
 	/** Stops the answer when a server on this Mac answers with another model than the chosen one. */

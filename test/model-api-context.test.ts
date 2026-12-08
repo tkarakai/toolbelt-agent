@@ -31,6 +31,18 @@ test("a screen read the agent read again in the same turn is left out; others st
 	expect(textOf(messages[2]!)).toBe("acting copy v1"); // the stored messages aren't touched
 });
 
+test("reads of other rows, pages or views of a screen replace nothing; a failed read neither", () => {
+	const read = (id: string, args: object) => [call(id, "read_screen", { plugin: "ontrack", screen: "tasks", ...args }), result(id, "read_screen", `read ${id}`)];
+	const refused = { ...result("f", "read_screen", "not sent again"), isError: true } as unknown as Message;
+	const messages = [user("Settle both."), ...read("a", { row: "5" }), ...read("b", { row: "2" }), ...read("c", { offset: 50 }), ...read("d", { view: { search: "x" } }), call("f", "read_screen", { plugin: "ontrack", screen: "tasks", row: "5" }), refused];
+	expect(pruneStaleReads(messages)).toBe(messages);
+	// The same row again, in another order of arguments and as text or JSON: the earlier read goes.
+	const again = [...messages, call("g", "read_screen", { row: "5", screen: "tasks", plugin: "ontrack", format: "text" }), result("g", "read_screen", "read g")];
+	const pruned = pruneStaleReads(again);
+	expect(textOf(pruned[2]!)).toContain("left out");
+	expect(textOf(pruned[4]!)).toBe("read b");
+});
+
 test("a read replaced only in a later turn stays: the prompt before it never changes, so the cache keeps serving it", () => {
 	const turn1 = [user("What's in OnTrack?"), call("a", "read_screen", { plugin: "ontrack", screen: "tasks" }), result("a", "read_screen", "tasks v1"), { role: "assistant", content: [{ type: "text", text: "Two tasks." }] } as unknown as Message];
 	const turn2 = [user("And now?"), call("b", "read_screen", { plugin: "ontrack", screen: "tasks" }), result("b", "read_screen", "tasks v2")];
