@@ -41,6 +41,7 @@ type Loaded = {
 	vad: () => Promise<import("./voice/turn").SileroVad>;
 	smart: import("./voice/turn").SmartTurn;
 	encoder: import("./voice/speaker").SpeakerEncoder | null;
+	intent: import("./voice/intent").IntentModel | null;
 };
 
 export type TalkOptions = {
@@ -194,7 +195,9 @@ export class Talk {
 			const [engine, turn, speaker, speech] = await Promise.all([import("./voice/engine"), import("./voice/turn"), import("./voice/speaker"), import("./voice/speech")]);
 			const smart = await turn.SmartTurn.load();
 			const encoder = await speaker.SpeakerEncoder.load().catch((e) => (this.o.log?.(`voice: no speaker model (${(e as Error).message})`), null));
-			return { engine, turn, speaker, speech, smart, encoder, vad: () => turn.SileroVad.load() };
+			// Without the turn classifier the word rules decide alone.
+			const intent = await import("./voice/intent").then((m) => m.IntentModel.load()).catch((e) => (this.o.log?.(`voice: no turn classifier (${(e as Error).message})`), null));
+			return { engine, turn, speaker, speech, smart, encoder, intent, vad: () => turn.SileroVad.load() };
 		})();
 		this.loaded.catch(() => (this.loaded = null));
 		return this.loaded;
@@ -244,6 +247,7 @@ export class Talk {
 				config: { ...engineConfig(s.tuned, s.phrases), longWaitMs: s.longWait, idleCloseMs: s.idle * 1000, onlyMe: !!voiceprint },
 				...(l.encoder ? { speaker: { encoder: l.encoder, voiceprint: voiceprint?.v ?? null } } : {}),
 				names: this.o.names?.() ?? {},
+				...(l.intent ? { intent: l.intent } : {}),
 			});
 			for (const p of live.pending) live.engine.push(p);
 			live.pending = [];

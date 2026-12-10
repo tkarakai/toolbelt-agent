@@ -16,12 +16,16 @@
 import type { VoiceState } from "@toolbelt/sdk";
 import { concat, resample } from "./audio.ts";
 import { cosine, type SpeakerEncoder, trimSilence } from "./speaker.ts";
+import { decide } from "./decide.ts";
+import type { IntentClassifier } from "./intent.ts";
 import { echoes, heardAs, normalizeWords, PhraseSplitter, speakable, type Heard } from "./text.ts";
 import { type PauseRecord, type SileroVad, type SmartTurn, TurnDetector } from "./turn.ts";
 
 export type EngineConfig = {
 	/** Don't answer fillers, backchannels, lone words, fragments (heardAs). */
 	ignoreNoise: boolean;
+	/** Tell what a turn is by its meaning with the on-device turn classifier (intent.ts), not only the word rules. */
+	classify: boolean;
 	/** Only answer turns that match the voiceprint. */
 	onlyMe: boolean;
 	speakerThreshold: number;
@@ -55,6 +59,7 @@ export type EngineConfig = {
 	sayCatchingUp: boolean;
 	sayHere: boolean;
 	sayQueued: boolean;
+	sayWelcome: boolean;
 	/** The person's own phrases for a kind (picked at random); none: the built-in ones. */
 	phrases: Partial<Record<PhraseKind, string[]>>;
 	/** A turn refused this recently is answered when the person asks "are you there?". */
@@ -84,6 +89,7 @@ export type EngineConfig = {
 
 export const ENGINE_DEFAULTS: EngineConfig = {
 	ignoreNoise: true,
+	classify: true,
 	onlyMe: false,
 	speakerThreshold: 0.5,
 	resumeMs: 2500,
@@ -102,6 +108,7 @@ export const ENGINE_DEFAULTS: EngineConfig = {
 	sayCatchingUp: true,
 	sayHere: true,
 	sayQueued: true,
+	sayWelcome: true,
 	phrases: {},
 	refusedRecentMs: 20_000,
 	echoMs: 2500,
@@ -117,7 +124,7 @@ export const ENGINE_DEFAULTS: EngineConfig = {
 };
 
 /** The voice's own phrases: what each is for. */
-export type PhraseKind = "ack" | "still" | "waiting" | "catchingUp" | "here" | "queued";
+export type PhraseKind = "ack" | "still" | "waiting" | "catchingUp" | "here" | "queued" | "listening" | "welcome";
 
 /** What the answer stream says: text to speak as it's written, a tool starting, or an approval being waited for. */
 export type AnswerEvent = { kind: "text"; text: string } | { kind: "tool"; plugin?: string } | { kind: "waiting"; on: boolean } | { kind: "catching-up"; on: boolean };
@@ -151,6 +158,8 @@ export type TurnSummary = {
 	own?: number;
 	/** Why it was taken for the voice's echo: its words, or its sound. */
 	echoBy?: "words" | "voice";
+	/** What the turn classifier made of it: the kind, how sure (0–1), how long it took. */
+	intent?: { label: string; p: number; ms: number };
 	/** Its words matched the voice's, but the voice check said it was the person. */
 	echoOverruled?: true;
 	/** Talking over the voice: how often it was checked for stopping the voice. */
@@ -191,6 +200,8 @@ export type EngineDeps = {
 	speaker?: { encoder: Pick<SpeakerEncoder, "embed">; voiceprint: Float32Array | null };
 	/** Plugin ids → names ("ontrack" → "OnTrack"): a lone name is a request. */
 	names?: Record<string, string>;
+	/** The turn classifier; without it, the word rules alone decide. */
+	intent?: IntentClassifier;
 	/** Clock (tests). */
 	now?: () => number;
 };
@@ -238,7 +249,11 @@ export const HERE = ["I'm here.", "Yes, I'm listening.", "I'm here, go ahead.", 
 export const BYE = "I'll stop listening for now.";
 /** A request while the agent is in the middle of acting: it's done next. */
 export const QUEUED = ["Okay, right after this.", "Got it, I'll do that next.", "Sure, after this one.", "Noted, that's next."];
-export const PHRASES: Record<PhraseKind, readonly string[]> = { ack: ACKS, still: STILL, waiting: WAITING, catchingUp: CATCHING_UP, here: HERE, queued: QUEUED };
+/** "Hello? Listen!" while it talks: it stops and says it's listening. */
+export const LISTENING = ["I'm listening.", "Sorry, go ahead.", "Go ahead, I'm listening.", "Okay, I'm listening."];
+/** "Thanks" when it's done. */
+export const WELCOME = ["You're welcome.", "Any time.", "Happy to help.", "My pleasure."];
+export const PHRASES: Record<PhraseKind, readonly string[]> = { ack: ACKS, still: STILL, waiting: WAITING, catchingUp: CATCHING_UP, here: HERE, queued: QUEUED, listening: LISTENING, welcome: WELCOME };
 
 
 export class VoiceEngine {
@@ -310,7 +325,7 @@ export class VoiceEngine {
 
 	/** A phrase of this kind, the person's own or the built-in ones; null when it's switched off. */
 	phrase(kind: PhraseKind): string | null {
-		const say = { ack: this.config.ack, still: this.config.sayStill, waiting: this.config.sayWaiting, catchingUp: this.config.sayCatchingUp, here: this.config.sayHere, queued: this.config.sayQueued }[kind];
+		const say = { ack: this.config.ack, still: this.config.sayStill, waiting: this.config.sayWaiting, catchingUp: this.config.sayCatchingUp, here: this.config.sayHere, queued: this.config.sayQueued, listening: this.config.sayHere, welcome: this.config.sayWelcome }[kind];
 		if (!say) return null;
 		const own = this.config.phrases[kind];
 		return this.pick(own?.length ? own : PHRASES[kind]);
@@ -636,9 +651,16 @@ export class VoiceEngine {
 		]);
 		const text = stt.text.trim();
 		const base: Omit<TurnSummary, "id" | "heard" | "firstPhraseMs" | "firstAudioMs" | "interrupted"> = { endReason: t.endReason, speechSeconds: audio.length / RATE, silenceMs: t.silenceMs, sttReused: t.transcript !== undefined, sttMs: performance.now() - t0, ...(over ? { over } : {}), ...(own !== null ? { own: Math.round(own * 100) / 100 } : {}), ...(t.bargeChecks ? { bargeChecks: t.bargeChecks } : {}) };
-		let heard: Heard | { kind: "not-me"; reason: string } = this.config.ignoreNoise
-			? heardAs(text, { asked: this.lastHeard().trim().endsWith("?"), names: Object.values(this.d.names ?? {}) })
-			: { kind: text ? "request" : "empty", reason: "" };
+		const asked = this.lastHeard().trim().endsWith("?");
+		const rules: Heard = this.config.ignoreNoise ? heardAs(text, { asked, names: Object.values(this.d.names ?? {}) }) : { kind: text ? "request" : "empty", reason: "" };
+		// The words' meaning, by the turn classifier (a few ms): "shut up" stops it like "stop" does,
+		// "thank you" gets a "you're welcome". Only when it's sure (decide.ts); otherwise the rules.
+		const intent = this.config.ignoreNoise && this.config.classify && text && this.d.intent ? await this.d.intent.classify(text).catch(() => null) : null;
+		if (intent) base.intent = { label: intent.label, p: Math.round(intent.p * 100) / 100, ms: Math.round(intent.ms * 10) / 10 };
+		let heard: Heard | { kind: "not-me"; reason: string } = decide(rules, intent, { speaking: over || this.outstanding.size > 0, busy: !!this.current && !this.current.done, asked, canRepeat: !!this.lastAnswer, words: normalizeWords(text).length });
+		// Only the stop words themselves skip the echo and voice checks: what the classifier takes for
+		// "stop" could be the voice's own words coming back.
+		const literalStop = rules.kind === "stop";
 		// Its own voice, picked up by the microphone (a phone's speaker, no echo cancelling): ignored
 		// without a note, and never answered when the person then asks whether it's there.
 		// Its words, or (whatever the words) its sound, unless the voice check says it's the person.
@@ -648,8 +670,8 @@ export class VoiceEngine {
 		// inbox"): a clear voiceprint match on full-length speech says it's the person. (Speech
 		// mixed with a loud echo scored up to 0.57, so the bar is above that.)
 		const clearlyMe = !!speaker && audio.length >= 1.5 * RATE && speaker.score >= this.config.echoOverrule;
-		const wordsEcho = heard.kind !== "stop" && !!text && this.echo(text, over);
-		const echoBy = heard.kind === "stop" || !text ? null : wordsEcho && !clearlyMe ? ("words" as const) : !mine && this.isOwn(own) ? ("voice" as const) : null;
+		const wordsEcho = !literalStop && !!text && this.echo(text, over);
+		const echoBy = literalStop || !text ? null : wordsEcho && !clearlyMe ? ("words" as const) : !mine && this.isOwn(own) ? ("voice" as const) : null;
 		if (wordsEcho && !echoBy) base.echoOverruled = true;
 		if (echoBy) {
 			this.d.out({ type: "turn", summary: { id, ...base, heard: "echo", echoBy, ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
@@ -661,9 +683,29 @@ export class VoiceEngine {
 		// (Not over the goodbye: that's the moment to say "wait, one more".)
 		if (over && !t.overBye && !resumed && heard.kind === "request" && !mine && t.startAt - this.playingSince < this.config.firstPhraseMs && normalizeWords(text).length <= this.config.firstPhraseWords) heard = { kind: "fragment", reason: "a few words over the voice's first moments" };
 		// "Stop" works for anyone: stopping is harmless, and a missed "stop" is the worst miss.
-		if (speaker && speaker.score < speaker.threshold && heard.kind !== "empty" && heard.kind !== "stop") heard = { kind: "not-me", reason: "doesn't sound like you" };
+		if (speaker && speaker.score < speaker.threshold && heard.kind !== "empty" && !literalStop) heard = { kind: "not-me", reason: "doesn't sound like you" };
 		// A continuation is judged together with what came before ("…please. What" + "is it?").
 		if (resumed && heard.kind !== "not-me" && heard.kind !== "empty" && heard.kind !== "stop") heard = { kind: "request", reason: "continues the last turn" };
+		const done = (kind: TurnSummary["heard"]) => {
+			this.d.out({ type: "turn", summary: { id, ...base, heard: kind, ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
+			this.touch();
+			this.show();
+		};
+		// "Thanks" once it's done: you're welcome. "That's all" with nothing going on: goodbye, and
+		// the conversation ends. "Say that again": the last answer, without asking the agent.
+		if (heard.kind === "thanks") {
+			done("thanks");
+			const p = this.phrase("welcome");
+			if (p) void this.speakLocal(p, "welcome");
+			return;
+		}
+		if (heard.kind === "closing") {
+			done("closing");
+			void this.sayBye();
+			return;
+		}
+		if (heard.kind === "repeat") return this.replay(id, base, speaker);
+
 		if (heard.kind === "check-in") {
 			this.d.out({ type: "turn", summary: { id, ...base, heard: heard.kind, ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
 			// "Are you there?" (in your voice) right after a turn the voice check refused: that turn
@@ -716,7 +758,20 @@ export class VoiceEngine {
 		await this.speakAnswer(live);
 	}
 
-	private async speakAnswer(live: Live) {
+	/** Says the last answer again, as it was said: the agent isn't asked. */
+	private async replay(id: number, base: Omit<TurnSummary, "id" | "heard" | "firstPhraseMs" | "firstAudioMs" | "interrupted">, speaker: { score: number; threshold: number } | null) {
+		if (this.busy) this.interrupt("barge-in");
+		const text = this.lastAnswer;
+		const summary: TurnSummary = { id, ...base, heard: "repeat", ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false };
+		const live: Live = { id, text: "", abort: new AbortController(), endClock: 0, audio: new Float32Array(0), done: false, phrases: new Map(), acting: false, summary };
+		this.current = live;
+		this.touch();
+		await this.speakAnswer(live, (async function* (): AsyncIterable<AnswerEvent> {
+			yield { kind: "text", text };
+		})());
+	}
+
+	private async speakAnswer(live: Live, source?: AsyncIterable<AnswerEvent>) {
 		const { abort, id, summary } = live;
 		const t0 = performance.now();
 		const queue: { text: string; local?: PhraseKind }[] = [];
@@ -811,7 +866,7 @@ export class VoiceEngine {
 		}, 100);
 		let answer = "";
 		try {
-			for await (const e of this.d.answer(live.text, { signal: abort.signal, continues: !!live.continues })) {
+			for await (const e of source ?? this.d.answer(live.text, { signal: abort.signal, continues: !!live.continues })) {
 				if (abort.signal.aborted) break;
 				if (e.kind === "text") {
 					answer += e.text;
@@ -884,9 +939,18 @@ export class VoiceEngine {
 		}
 	}
 
-	/** "Are you still there?": still on it while the agent works, "I'm here" otherwise; the voice keeps going. */
+	/**
+	 * "Are you still there?": still on it while the agent works, "I'm here" otherwise. While it talks
+	 * ("Hello? Listen!"), the person wants the floor: it stops and says it's listening.
+	 */
 	private checkIn() {
-		if (this.outstanding.size) return; // it's talking: that answers it
+		if (this.outstanding.size) {
+			this.interrupt("attention");
+			const p = this.phrase("listening");
+			if (p) void this.speakLocal(p, "listening");
+			return;
+		}
+
 		const cur = this.current;
 		if (cur && !cur.done && cur.say) {
 			const p = this.phrase("still");

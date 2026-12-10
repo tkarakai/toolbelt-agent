@@ -34,5 +34,5 @@ cpSync("licenses", `${voice}/licenses`, { recursive: true });
 writeFileSync(
 	`${out}/NOTICE`,
 	"Toolbelt Assistant by Tamas Karakai. The public Toolbelt SDK is bundled. The Direct agent (model-api.js) bundles @earendil-works/pi-ai, pi-durable, chord and their dependencies (MIT; see each package's license). Other agents are installed separately by the person.\n\n" +
-		"Voice (payload/voice, licenses in payload/voice/licenses): onnxruntime-node and onnxruntime-common by Microsoft (MIT); Silero VAD (MIT, snakers4/silero-vad); Pipecat Smart Turn v3.2 (BSD-2-Clause, pipecat-ai/smart-turn); 3D-Speaker CAM++ speaker model (Apache-2.0, modelscope/3D-Speaker, as converted by k2-fsa/sherpa-onnx).\n",
+		"Voice (payload/voice, licenses in payload/voice/licenses): onnxruntime-node and onnxruntime-common by Microsoft (MIT); Silero VAD (MIT, snakers4/silero-vad); Pipecat Smart Turn v3.2 (BSD-2-Clause, pipecat-ai/smart-turn); 3D-Speaker CAM++ speaker model (Apache-2.0, modelscope/3D-Speaker, as converted by k2-fsa/sherpa-onnx); bge-micro-v2 sentence model and vocabulary (MIT, TaylorAI/bge-micro-v2).\n",
 );

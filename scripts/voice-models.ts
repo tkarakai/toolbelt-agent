@@ -20,6 +20,14 @@ export const SOURCES: Record<ModelId, { url: string; sha256: string }> = {
 		url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
 		sha256: "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5",
 	},
+	"intent-encoder": {
+		url: "https://huggingface.co/TaylorAI/bge-micro-v2/resolve/3edf6d7de0faa426b09780416fe61009f26ae589/onnx/model_quantized.onnx",
+		sha256: "ed65e36025aa94cb74207dab863c85452919ec0ab7df3512092932aa22c9a33a",
+	},
+	"intent-vocab": {
+		url: "https://huggingface.co/TaylorAI/bge-micro-v2/resolve/3edf6d7de0faa426b09780416fe61009f26ae589/vocab.txt",
+		sha256: "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+	},
 };
 
 export const MODELS_DIR = "payload/voice/models";

@@ -42,7 +42,7 @@ describe("tuning", () => {
 		expect(cleanTuned({ ackAfterMs: 700, ack: true, stopMs: 300, bogus: 1, bargeInMs: "x", echoMs: -5, sayHere: false })).toEqual({ stopMs: 300, sayHere: false });
 		expect(cleanTuned(null)).toEqual({});
 		expect(cleanPhrasing({ ack: [" Hm. ", "", 3, "Ok."], here: "no", nope: ["x"] })).toEqual({ ack: ["Hm.", "Ok."] });
-		expect(PHRASE_KINDS.length).toBe(6);
+		expect(PHRASE_KINDS.length).toBe(8);
 	});
 
 	test("the engine gets the defaults, then the person's changes and phrases", () => {

@@ -32,7 +32,8 @@ export const TUNING: Tuning[] = [
 	{ key: "sayCatchingUp", group: "fillers", label: "Say when it's catching up on a long chat", description: "While it summarises the conversation so far.", kind: "switch" },
 	{ key: "sayQueued", group: "fillers", label: "Say when your request is queued", description: "“Okay, right after this.” when you ask while it's busy acting.", kind: "switch" },
 	{ key: "sayStill", group: "fillers", label: "Answer “are you still working?”", description: "When you check in while it works.", kind: "switch" },
-	{ key: "sayHere", group: "fillers", label: "Answer “are you there?”", description: "“I'm here.” when nothing is running.", kind: "switch" },
+	{ key: "sayHere", group: "fillers", label: "Answer “are you there?”", description: "“I'm here.” when nothing is running, “I'm listening.” when you call it while it talks.", kind: "switch" },
+	{ key: "sayWelcome", group: "fillers", label: "Answer “thank you”", description: "“You're welcome.” once it's done.", kind: "switch" },
 
 	ms("shortWaitMs", "turns", "After a whole sentence it's unsure about", "When it can't tell if you're done but the words make a full sentence.", [300, 600, 1000, 1500], 10_000),
 	ms("stopMs", "turns", "Silence before it checks you're done", "Shorter answers sooner; too short cuts you off at a breath.", [100, 200, 300, 500], 3000),
@@ -41,6 +42,7 @@ export const TUNING: Tuning[] = [
 
 	ms("bargeInMs", "over", "Stop talking when you've spoken for", "A short “yeah” doesn't stop it; this much speech does.", [600, 1200, 2000, 3000], 10_000),
 	ms("bargeInAgainMs", "over", "…and checks again every", "While you keep talking over it, in case its echo made you hard to recognise at first. 0: only once.", [0, 300, 500, 1000], 5000, "Once"),
+	{ key: "classify", group: "over", label: "Understand what you mean", description: "A small model on this Mac tells “shut up” from a request, “thanks” from a question, “say that again” from new work. Off: only fixed word lists.", kind: "switch" },
 	{ key: "ignoreNoise", group: "over", label: "Ignore um, mm-hmm and single words", description: "They get no answer. Off: everything you say is a request.", kind: "switch" },
 	{ key: "speakerThreshold", group: "over", label: "How alike your voice must be", description: "With Only answer my voice: higher is stricter (0–1).", kind: "score", presets: [0.3, 0.4, 0.5, 0.6, 0.7], min: 0, max: 1 },
 	{ key: "speakerOver", group: "over", label: "…when you talk over it", description: "Its echo blurs your voice, so it asks for less then (the lower of the two).", kind: "score", presets: [0.3, 0.4, 0.5], min: 0, max: 1 },
@@ -70,6 +72,8 @@ export const PHRASE_KINDS: { kind: PhraseKind; label: string; description: strin
 	{ kind: "catchingUp", label: "“Catching up.”", description: "While it summarises a long chat." },
 	{ kind: "queued", label: "“Right after this.”", description: "When your request is queued." },
 	{ kind: "here", label: "“I'm here.”", description: "When you ask if it's there." },
+	{ kind: "listening", label: "“I'm listening.”", description: "When you call it while it talks." },
+	{ kind: "welcome", label: "“You're welcome.”", description: "When you thank it." },
 ];
 
 export const phraseDefaults = (kind: PhraseKind) => [...PHRASES[kind]];

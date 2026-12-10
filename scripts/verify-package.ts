@@ -102,7 +102,7 @@ try {
 		probe,
 		`const ort = require(${JSON.stringify(join(voice, "onnxruntime-node"))});
 (async () => {
-	for (const f of require("fs").readdirSync(${JSON.stringify(join(voice, "models"))})) {
+	for (const f of require("fs").readdirSync(${JSON.stringify(join(voice, "models"))}).filter((f) => f.endsWith(".onnx"))) {
 		const s = await ort.InferenceSession.create(${JSON.stringify(join(voice, "models"))} + "/" + f);
 		if (!s.inputNames.length) throw new Error(f + " has no inputs");
 	}
@@ -114,7 +114,8 @@ try {
 	if (process.platform === "darwin" && process.arch === "arm64") {
 		const voiceRun = Bun.spawn([process.execPath, probe], { cwd: root, env: { PATH: "/usr/bin:/bin", HOME: root }, stdout: "pipe", stderr: "inherit", timeout: 30000 });
 		if ((await new Response(voiceRun.stdout).text()).trim() !== "voice ok" || (await voiceRun.exited) !== 0) throw Error("Voice didn't load from the package's payload");
-	} else for (const f of ["onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node", "onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.dylib", "onnxruntime-node/node_modules/onnxruntime-common/package.json", "models/silero_vad.onnx", "models/smart-turn-v3.2-cpu.onnx", "models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", "licenses/onnxruntime.txt"])
+	} else for (const f of ["onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node", "onnxruntime-node/bin/napi-v6/darwin/arm64/libonnxruntime.1.dylib", "onnxruntime-node/node_modules/onnxruntime-common/package.json", "models/silero_vad.onnx", "models/smart-turn-v3.2-cpu.onnx", "models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", "models/bge-micro-v2-qint8.onnx", "models/bge-micro-v2-vocab.txt", "licenses/onnxruntime.txt", "licenses/bge-micro.txt"])
+
 		if (!(await Bun.file(join(voice, f)).exists())) throw Error(`The package's voice payload lacks ${f}`);
 	console.log("Clean package: the first-run agents list, adding and switching to an agent, the ask bar, a saved chat, the Direct agent, voice's runtime and models, prepare and shutdown pass.");
 } finally {
