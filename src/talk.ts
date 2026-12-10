@@ -42,6 +42,7 @@ type Loaded = {
 	smart: import("./voice/turn").SmartTurn;
 	encoder: import("./voice/speaker").SpeakerEncoder | null;
 	intent: import("./voice/intent").IntentModel | null;
+	controller: typeof import("./voice/controller");
 };
 
 export type TalkOptions = {
@@ -192,12 +193,12 @@ export class Talk {
 			const runtime = await import("./voice/runtime");
 			const pkg = join(this.o.payload, "onnxruntime-node");
 			await runtime.loadRuntime({ models: join(this.o.payload, "models"), ...(existsSync(pkg) ? { onnxruntime: pkg } : {}) });
-			const [engine, turn, speaker, speech] = await Promise.all([import("./voice/engine"), import("./voice/turn"), import("./voice/speaker"), import("./voice/speech")]);
+			const [engine, turn, speaker, speech, controller] = await Promise.all([import("./voice/engine"), import("./voice/turn"), import("./voice/speaker"), import("./voice/speech"), import("./voice/controller")]);
 			const smart = await turn.SmartTurn.load();
 			const encoder = await speaker.SpeakerEncoder.load().catch((e) => (this.o.log?.(`voice: no speaker model (${(e as Error).message})`), null));
 			// Without the turn classifier the word rules decide alone.
 			const intent = await import("./voice/intent").then((m) => m.IntentModel.load()).catch((e) => (this.o.log?.(`voice: no turn classifier (${(e as Error).message})`), null));
-			return { engine, turn, speaker, speech, smart, encoder, intent, vad: () => turn.SileroVad.load() };
+			return { engine, turn, speaker, speech, controller, smart, encoder, intent, vad: () => turn.SileroVad.load() };
 		})();
 		this.loaded.catch(() => (this.loaded = null));
 		return this.loaded;
@@ -235,6 +236,12 @@ export class Talk {
 			void timed(() => l.speech.transcribe(server, new Float32Array(8000), stt)).then(warmed("stt"), () => {});
 			void timed(() => l.speech.speak(server, "Hi.", tts, { voice, onAudio: () => {} })).then(warmed("tts"), () => {});
 			void this.o.warm?.().then(warmed("model"), (e: Error) => this.o.record?.({ e: "error", session: live.session, text: `warming the model: ${e.message}` }));
+			// The conversation controller needs a decision model on the server; without one the engine
+			// goes by its rules, and the log says so.
+			const tuned = engineConfig(s.tuned, s.phrases);
+			const decider = tuned.controller ? await l.controller.decisionModel(server).catch(() => null) : null;
+			if (tuned.controller) this.o.record?.({ e: "controller", session: live.session, model: decider });
+			if (decider) void timed(() => l.controller.serverController(server, decider).decide({ history: [], doing: { kind: "idle" }, said: "Hello." })).then(warmed("controller"), () => {});
 			live.engine = new l.engine.VoiceEngine({
 				vad: await l.vad(),
 				smart: l.smart,
@@ -248,6 +255,7 @@ export class Talk {
 				...(l.encoder ? { speaker: { encoder: l.encoder, voiceprint: voiceprint?.v ?? null } } : {}),
 				names: this.o.names?.() ?? {},
 				...(l.intent ? { intent: l.intent } : {}),
+				...(decider ? { controller: l.controller.serverController(server, decider) } : {}),
 			});
 			for (const p of live.pending) live.engine.push(p);
 			live.pending = [];

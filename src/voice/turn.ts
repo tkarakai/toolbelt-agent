@@ -95,7 +95,7 @@ export type TurnEvent =
 	 * silenceMs: how long ago (in audio time) the speech ended when the turn was judged over.
 	 * transcript: the words heard at the last pause, when nothing was said after it (reuse it).
 	 */
-	| { kind: "turn-end"; atMs: number; reason: "smart-turn" | "wait" | "timeout"; audio: Float32Array; prediction?: TurnPrediction; silenceMs: number; speechMs: number; transcript?: string; pauses: PauseRecord[] };
+	| { kind: "turn-end"; atMs: number; reason: "smart-turn" | "wait" | "timeout" | "judge"; audio: Float32Array; prediction?: TurnPrediction; silenceMs: number; speechMs: number; transcript?: string; pauses: PauseRecord[]; /** What `judge` made of the last pause's words, when it answered. */ judged?: unknown };
 
 export type PauseWords = { text: string; verdict: Completeness; ms: number };
 export type PauseRecord = { atMs: number; p: number; words?: string; verdict?: Completeness; waitMs: number; why: string; ms: number };
@@ -123,6 +123,15 @@ export type TurnDetectorOptions = {
 	doubtWaitMs?: number;
 	/** Transcribes the turn so far at a pause, for the words' vote (speech-to-text, ~30–60 ms). */
 	textCheck?: (audio: Float32Array) => Promise<{ text: string }>;
+	/**
+	 * Judges the words at a pause by what they mean (the conversation controller): `wait` keeps
+	 * listening for longWaitMs, otherwise the turn ends at once. It runs while the audio goes on:
+	 * an answer that arrives after the person spoke again is dropped. Null or a failure: the
+	 * wait from Smart Turn and the words stands.
+	 */
+	judge?: (text: string) => Promise<{ wait: boolean; why: string; judged: unknown } | null>;
+	/** How long a pause waits for `judge` before the other wait stands. */
+	judgeWaitMs?: number;
 };
 
 /**
@@ -142,14 +151,16 @@ export class TurnDetector {
 	private waitMs = Infinity;
 	private pauseText: string | undefined;
 	private pauses: PauseRecord[] = [];
-	readonly o: Required<Omit<TurnDetectorOptions, "textCheck">> & Pick<TurnDetectorOptions, "textCheck">;
+	private pauseSeq = 0;
+	private judged: unknown;
+	readonly o: Required<Omit<TurnDetectorOptions, "textCheck" | "judge">> & Pick<TurnDetectorOptions, "textCheck" | "judge">;
 
 	constructor(
 		private readonly vad: Pick<SileroVad, "frame" | "reset">,
 		private readonly smart: Pick<SmartTurn, "predict">,
 		opts: TurnDetectorOptions = {},
 	) {
-		this.o = { speechThreshold: 0.5, stopMs: 200, maxSilenceMs: 2500, preRollMs: 300, minSpeechMs: 200, confirmMs: 600, adaptive: false, shortWaitMs: 600, longWaitMs: 4500, doubtWaitMs: 1500, ...opts };
+		this.o = { speechThreshold: 0.5, stopMs: 200, maxSilenceMs: 2500, preRollMs: 300, minSpeechMs: 200, confirmMs: 600, adaptive: false, shortWaitMs: 600, longWaitMs: 4500, doubtWaitMs: 1500, judgeWaitMs: 1500, ...opts };
 	}
 
 	reset() {
@@ -160,6 +171,8 @@ export class TurnDetector {
 		this.inTurn = this.asked = this.confirmed = false;
 		this.silenceMs = this.speechMs = 0;
 		this.pauses = [];
+		this.pauseSeq++;
+		this.judged = undefined;
 	}
 
 	get active() {
@@ -209,6 +222,8 @@ export class TurnDetector {
 				this.speechMs += frameMs;
 				this.silenceMs = 0;
 				this.asked = false;
+				this.pauseSeq++;
+				this.judged = undefined;
 				if (!this.confirmed && this.speechMs >= this.o.confirmMs) {
 					this.confirmed = true;
 					events.push({ kind: "speech-confirmed", atMs: this.clockMs });
@@ -234,17 +249,33 @@ export class TurnDetector {
 				const d = this.o.adaptive
 					? waitAfterPause(prediction.probability, words?.verdict ?? null, this.o)
 					: { waitMs: prediction.complete ? 0 : this.o.maxSilenceMs, why: prediction.complete ? "sounds finished" : "sounds unfinished" };
-				this.waitMs = d.waitMs;
+				const judge = words?.text ? this.o.judge : undefined;
+				// While the judge thinks, the pause waits at least judgeWaitMs: its answer sets the wait.
+				this.waitMs = judge ? Math.max(d.waitMs, this.o.judgeWaitMs) : d.waitMs;
 				this.pauseText = words?.text;
-				this.pauses.push({ atMs: this.clockMs, p: prediction.probability, words: words?.text, verdict: words?.verdict, waitMs: d.waitMs, why: d.why, ms: performance.now() - t0 });
-				events.push({ kind: "pause", atMs: this.clockMs, prediction, words, waitMs: d.waitMs, why: d.why });
-				if (this.silenceMs >= d.waitMs) {
+				const record: PauseRecord = { atMs: this.clockMs, p: prediction.probability, words: words?.text, verdict: words?.verdict, waitMs: d.waitMs, why: d.why, ms: performance.now() - t0 };
+				this.pauses.push(record);
+				events.push({ kind: "pause", atMs: this.clockMs, prediction, words, waitMs: this.waitMs, why: d.why });
+				if (judge) {
+					const seq = ++this.pauseSeq;
+					const same = () => seq === this.pauseSeq && this.inTurn && this.asked;
+					void judge(words!.text).then(
+						(v) => {
+							if (!same()) return;
+							if (!v) return void (this.waitMs = d.waitMs);
+							this.judged = v.judged;
+							this.waitMs = record.waitMs = v.wait ? this.o.longWaitMs : 0;
+							record.why = v.why;
+						},
+						() => same() && (this.waitMs = d.waitMs),
+					);
+				} else if (this.silenceMs >= d.waitMs) {
 					events.push({ kind: "turn-end", atMs: this.clockMs, reason: "smart-turn", audio, prediction, silenceMs: this.silenceMs, speechMs: this.speechMs, transcript: this.pauseText, pauses: this.pauses });
 					this.inTurn = false;
 					this.turn = [];
 				}
 			} else if (this.asked && this.silenceMs >= this.waitMs) {
-				events.push({ kind: "turn-end", atMs: this.clockMs, reason: this.waitMs >= this.o.maxSilenceMs && !this.o.adaptive ? "timeout" : "wait", audio: flatten(this.turn), silenceMs: this.silenceMs, speechMs: this.speechMs, transcript: this.pauseText, pauses: this.pauses });
+				events.push({ kind: "turn-end", atMs: this.clockMs, reason: this.judged !== undefined && this.waitMs === 0 ? "judge" : this.waitMs >= this.o.maxSilenceMs && !this.o.adaptive ? "timeout" : "wait", audio: flatten(this.turn), silenceMs: this.silenceMs, speechMs: this.speechMs, transcript: this.pauseText, pauses: this.pauses, ...(this.judged !== undefined ? { judged: this.judged } : {}) });
 				this.inTurn = false;
 				this.turn = [];
 			}
