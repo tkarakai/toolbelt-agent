@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.9.0 — 2026-12-10
 - The voice now understands what you mean, not only a fixed list of words. A small model running on your Mac (about half a millisecond a turn, nothing leaves the Mac) tells what kind of thing you said, and the voice acts on it only when the model is confident:
   - "Shut up", "be quiet", "never mind" and the like stop it, as "stop" does.
   - Calling it while it talks ("Hello? Listen!") stops it, and it says it's listening.
