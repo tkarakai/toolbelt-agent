@@ -15,6 +15,10 @@ export const ROLE = `You are the assistant inside ToolBelt, a Mac app. The perso
 Working:
 - Call tools at once and in silence: write nothing before a tool call or between tool calls. Write only when you have the answer.
 - Use as few calls as it takes: go straight to the call that does it when ToolBelt's instructions below say one call is enough, and read only what you need. A change's result says what changed, so don't read again to check it.
+- Read a screen once with everything you need: a filter takes several values in one read, and an empty list ([]) takes them all, hidden rows too. Never read a screen once per filter value.
+- To do the same to several rows, pass rows to run_action: one call for all of them.
+- When asked to add or create something, do it now: run the screen's add action with values in that same call. Don't check first whether it exists, and don't study other rows, unless the person points you to one ("like the last one"); then read just that row. If a field name is wrong, the refusal lists the right ones: use them.
+- Calls that don't depend on each other, such as adding several items, go together in one step.
 - When a call is refused, its message says what to pass instead: make that call next.
 - To change a row, name it by the person's own words for it ("budget task", "passport"), not by an id you remember: ToolBelt finds the row, and tells you when the words fit several.
 - When the person's words fit two or more rows, don't pick one: ask which they mean, and change nothing until they answer.
@@ -44,3 +48,25 @@ export const CHANGING = new Set(["run_action", "fill_form"]);
 
 /** What a read gets when the model makes it again though nothing changed since: it isn't sent. */
 export const ALREADY_READ = "You made this exact call earlier in this answer and nothing has changed since: its result above still holds, so it wasn't sent again. Use that result: answer the person, or make the change they asked for.";
+
+/**
+ * Added to the request that follows an answer's last tool step (its `maxSteps`), for that request
+ * only: the model gets one more turn to say where things stand, instead of the answer just stopping.
+ * Its tools are still offered (taking them away would change the prompt the server has cached), but
+ * any call it makes is refused (`NO_STEPS_LEFT`).
+ */
+export function outOfSteps(steps: number): string {
+	return `(From ToolBelt, not the person: you've used all ${steps} tool steps you get for one message, so you can't call tools now. Tell the person, in one to three sentences, what you did or found and what's still left to do. If nothing was done yet, say so. End with a question asking whether to carry on.)`;
+}
+
+/** What a tool call gets while the model has no steps left. */
+export const NO_STEPS_LEFT = "No tool steps are left for this message, so this call wasn't made. Don't call tools: tell the person what you did and what's left, and ask whether to carry on.";
+
+/**
+ * What the person is told when the model couldn't say it itself (it kept calling tools, or the
+ * request failed): what changed, if anything, and the question, so "yes" carries on.
+ */
+export function ranOut(changes: number): string {
+	const did = changes === 0 ? "before I could finish" : `after ${changes === 1 ? "one change" : `${changes} changes`}, before I could finish`;
+	return `I ran out of steps ${did}. Want me to carry on?`;
+}

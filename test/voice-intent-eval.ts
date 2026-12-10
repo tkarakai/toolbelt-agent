@@ -51,6 +51,8 @@ export const EVAL: EvalCase[] = [
 	// Yes and no: answers to a question it asked; otherwise just listening.
 	...all(askedIdle, "answer", ["Yes, go ahead.", "Yeah sure.", "No, leave it as it is.", "Nope, no.", "Sure, do that.", "Yes, both of them.", "No, not that one.", "Yes, okay."]),
 	...all(askedTalking, "answer", ["Yeah, accept it.", "No, don't do it.", "Yes, yes."]),
+	// "Want me to carry on?" after an answer ran out of steps: carrying on, or not, is an answer.
+	...all(askedIdle, "answer", ["Yep, do the rest.", "Sure, finish it.", "Please continue.", "Yeah, keep going.", "Okay, go on and finish.", "Yes, the others too.", "Nope, that'll do.", "No, I'll handle the rest myself."]),
 	...all(talking, "ignore", ["Mm-hmm, mm-hmm.", "Uh-huh, yeah.", "Yeah, yeah, yeah.", "Right, okay then.", "Okay, okay, okay.", "I see, I see.", "Got it, got it.", "Sure, yeah."]),
 	...all(idle, "ignore", ["Okay, cool.", "Alright then.", "Hmm, hmm, hmm.", "Uh, um, uh.", "Uh, let me think.", "Oh, interesting.", "That makes sense."]),
 
@@ -89,6 +91,7 @@ export const CONFIRM: EvalCase[] = [
 	...all(working, "attention", ["Are you still doing it?", "Hello, still working on it?", "You still there?"]),
 	...all(askedIdle, "answer", ["Yes, do that.", "Yeah, go for it.", "No thank you.", "No, not now.", "Sure, why not."]),
 	...all(askedTalking, "answer", ["Yeah, okay, do it.", "No, just leave that."]),
+	...all(askedIdle, "answer", ["Yes, add the rest.", "Mhm, keep on going.", "Go on, finish them all.", "No, that's plenty."]),
 	...all(talking, "ignore", ["Mm, okay.", "Right, sure.", "Uh huh, uh huh.", "Yeah, I see."]),
 	...all(idle, "ignore", ["Hmm, okay then.", "Um, so, hmm.", "Oh right.", "Cool, cool, cool."]),
 	...all(idle, "thanks", ["Thanks so much, assistant.", "Okay, thanks.", "Great, cheers.", "Thank you, that's perfect."]),

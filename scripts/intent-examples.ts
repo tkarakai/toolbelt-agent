@@ -56,12 +56,17 @@ export const EXAMPLES: Record<Intent, string[]> = {
 		"Please do.", "Sounds good.", "That's right.", "Correct.", "Exactly.", "Absolutely.", "Of course.", "Definitely.", "Yes, that one.",
 		"Yeah, go ahead.", "Sure, go ahead.", "Okay, do it.", "Yes, accept it.", "Yeah do that.", "Yes, that's correct.", "Affirmative.",
 		"Yeah, sure.", "Yes, exactly.", "Right, yes.", "Okay, yes.", "Yes, go on.", "Yes, please do that.", "Uh, yes.", "That works.",
+		// Carrying on, asked "Want me to carry on?" when an answer ran out of steps.
+		"Yes, carry on.", "Carry on.", "Continue.", "Yes, continue.", "Do the rest.", "Yeah, do the rest too.", "Finish it.", "Yes, finish them.",
+		"Keep at it.", "Yes, all of them.", "Yeah, the rest too.", "Go ahead and finish.", "Sure, keep going.", "Yes, finish the job.", "Okay, continue.",
+		"Yes, keep adding them.", "Yeah, carry on please.", "Go on then.", "Yes, finish up.", "Please carry on.",
 	],
 	deny: [
 		"No, I don't.", "No, not yet.", "Nope, not that.", "No, stop doing that.", "I don't think so.", "Not really.", "No, decline it.", "Decline.", "Reject it.", "No, that's not what I asked.", "No, never.", "Uh, no.", "No, sorry.", "No, thanks, I'm good.", "Don't bother.", "No, wait.",
 		"No.", "Nope.", "No thanks.", "No, thank you.", "Don't.", "Don't do that.", "No, don't.", "Not now.", "No, leave it.", "Leave it.",
 		"No, that's wrong.", "Wrong.", "That's not right.", "No way.", "Absolutely not.", "Not that one.", "No, not that.", "Nah.",
 		"No, keep it.", "Please don't.", "No, cancel it.", "Negative.", "No, it's fine.", "No no.", "Not yet.", "No, skip it.",
+		"No, that's enough for now.", "No, leave the rest.", "Don't carry on.", "No, stop there.", "No, I'll do the rest.",
 	],
 	backchannel: [
 		"Okay, okay.", "Yeah, right.", "Oh really?", "Hm.", "Hmm, interesting.", "Oh, good.", "Alright, alright.", "I understand.", "Understood.", "Noted.", "Okay, good to know.", "Oh, that makes sense.", "Yeah, I know.", "Mm, right.", "Sure, okay.", "Uh-huh, okay.", "Cool, cool.",

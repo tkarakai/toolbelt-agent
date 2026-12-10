@@ -13,9 +13,9 @@ function hasToolResult(body: any): boolean {
 	return /"role":"tool"|function_call_output|"tool_result"/.test(text);
 }
 
-export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: number; noTools?: boolean; respondAs?: string; /** Over the chat API: ask for the tool this many times before answering. */ toolRounds?: number } = {}) {
+export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: number; noTools?: boolean; respondAs?: string; /** Over the chat API: ask for the tool this many times before answering. */ toolRounds?: number; /** Over the chat API: each call reads another plugin, so none repeats one. */ distinct?: boolean; /** Over the chat API, when the request says the steps ran out: answer (default), or call a tool anyway. */ wrap?: "answer" | "tools"; wrapAnswer?: string } = {}) {
 	const seen: Seen[] = [];
-	const answer = o.answer ?? "You have 2 tasks due today.";
+	const plain = o.answer ?? "You have 2 tasks due today.";
 	const server = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
@@ -32,7 +32,11 @@ export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: n
 			if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "small", context_length: 65536 }, { id: "big" }, { id: "mlx-community/tiny-4bit", max_model_len: 8192 }] });
 			const stream = (text: string) => new Response(text, { headers: { "content-type": "text/event-stream" } });
 			const rounds = (JSON.stringify(body?.messages ?? []).match(/"role":"tool"/g) ?? []).length;
-			const done = o.noTools || (o.toolRounds ? rounds >= o.toolRounds : hasToolResult(body));
+			// The plugin says the steps ran out at the end of the request (`outOfSteps`).
+			const wrapping = /can't call tools now/.test(JSON.stringify((body?.messages ?? []).at(-1) ?? {}));
+			const done = wrapping ? o.wrap !== "tools" : o.noTools || (o.toolRounds ? rounds >= o.toolRounds : hasToolResult(body));
+			const answer = wrapping ? (o.wrapAnswer ?? "I read 3 screens; 2 are left. Want me to carry on?") : plain;
+			const args = o.distinct ? `{"plugin":"ontrack-${rounds}"}` : '{"plugin":"ontrack"}';
 			if (url.pathname.endsWith("/chat/completions")) {
 				const base = { id: "c1", object: "chat.completion.chunk", created: 1, model: o.respondAs ?? body.model };
 				return stream(
@@ -45,7 +49,7 @@ export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: n
 								]
 							: [
 									{ ...base, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "t1", type: "function", function: { name: "read_screen", arguments: "" } }] } }] },
-									{ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '{"plugin":"ontrack"}' } }] } }] },
+									{ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args } }] } }] },
 									{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 40, completion_tokens: 5, total_tokens: 45 } },
 								],
 					) + "data: [DONE]\n\n",

@@ -143,7 +143,10 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     every chat so the server's prompt cache serves it (and the tools after it) to each new chat.
     Nothing time-dependent goes in it: each message carries when it was sent (`sentAt`). It
     starts with `ROLE` (`prompt.ts`): who the assistant is, how to work (no words before or
-    between tool calls, as few calls as it takes, no read to check a change, a row named by the
+    between tool calls, as few calls as it takes, one read with several filter values rather than a
+    read per value, `rows` for the same action on several rows, a create made at once with its
+    values rather than after studying other rows, independent calls together in one step, no read
+    to check a change, a row named by the
     person's words and not by a remembered id, ask when words fit several rows; what else the
     tools do in one call is ToolBelt's to say, in its instructions. A ToolBelt that doesn't take
     a row by its title refuses the words with the row's ids, which costs one call) and how to answer (one to three sentences,
@@ -155,6 +158,14 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
   - Partial answers and thinking are streamed from pi-durable's live state as
     `agent_message_chunk` and `agent_thought_chunk`. Tool calls are reported by the tools
     themselves (`tool_call` titled `toolbelt.<tool>`, then `tool_call_update`).
+  - **Out of steps.** An answer gets `MAX_STEPS` tool rounds (pi-durable's `maxTurns`). When the
+    last round ends without an answer, `wrapUp` continues the run for one more round: the request
+    ends with a note from ToolBelt (`outOfSteps`, sent with that request only and not kept), asking
+    the model to say what it did or found and what's left, and to ask whether to carry on. Its tools
+    stay offered, so the server's cached prompt still serves the request, but every call is refused
+    (`NO_STEPS_LEFT`). If it calls a tool anyway or the request fails, the agent says it instead
+    (`ranOut`: how many changes it made, and the question). The answer ends normally, so voice
+    speaks it, and the question lets "yes" pick up from there with all its steps again.
   - A cancel aborts the run.
   - A run that fails is answered with an error worded for the person: the server is unreachable,
     the key was refused, the model is unknown, or the conversation is too long.
