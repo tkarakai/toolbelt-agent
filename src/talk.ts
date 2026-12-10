@@ -15,7 +15,7 @@ import type { VoiceSettings } from "./settings";
 import { engineConfig } from "./voice/tuning";
 import type { AnswerEvent, EngineOut, VoiceEngine } from "./voice/engine";
 import type { SpeechServer } from "./voice/speech";
-import type { VoiceLogEvent } from "./voicelog";
+import { PlaybackClock, type VoiceLogEvent } from "./voicelog";
 
 /** The sentences read to make a voiceprint (varied sounds, the plugins' names). */
 export const ENROLL_SENTENCES = [
@@ -86,8 +86,8 @@ type Live = {
 	turns: number;
 	/** Microphone chunks since the last turn: how many, how many came late, and the longest wait for one. */
 	mic: { last: number; chunks: number; late: number; maxGapMs: number };
-	/** Clips sent to play: when the first sound went out and how long they are. */
-	clips: Map<string, { at: number; samples: number; rate: number }>;
+	/** Clips sent to play, to tell how late their playback reports come. */
+	clips: PlaybackClock;
 };
 
 type Enrolling = { session: string; clips: Float32Array[]; detector: import("./voice/turn").TurnDetector; chain: Promise<unknown>; saving: boolean };
@@ -147,10 +147,9 @@ export class Talk {
 			const live = this.live;
 			if (live?.session !== p.session) return;
 			// How long after the clip should have ended the device said so: the delay of the network and
-			// the device's buffer, both ways (a stopped clip ends early, so it says nothing of that).
-			const c = live.clips.get(p.clip);
-			live.clips.delete(p.clip);
-			if (c) this.o.record?.({ e: "played", session: p.session, clip: p.clip, outcome: p.outcome, seconds: round(c.samples / c.rate, 2), ...(p.outcome === "played" ? { lateMs: Math.round(performance.now() - c.at - (c.samples / c.rate) * 1000) } : {}) });
+			// the device's buffer, both ways.
+			const c = live.clips.done(p.clip, p.outcome);
+			if (c) this.o.record?.({ e: "played", session: p.session, clip: p.clip, outcome: p.outcome, ...c });
 			live.engine?.played(p.clip, p.outcome);
 		},
 		mute: (session: string, on: boolean) => {
@@ -205,7 +204,7 @@ export class Talk {
 		this.ctx = ctx;
 		if (start.composer === ENROLL_COMPOSER) return this.startEnrolling(start.session, ctx);
 		this.live?.engine?.close();
-		const live: Live = { session: start.session, engine: null, pending: [], failed: false, turns: 0, mic: { last: 0, chunks: 0, late: 0, maxGapMs: 0 }, clips: new Map() };
+		const live: Live = { session: start.session, engine: null, pending: [], failed: false, turns: 0, mic: { last: 0, chunks: 0, late: 0, maxGapMs: 0 }, clips: new PlaybackClock() };
 		this.live = live;
 		this.view = { state: "listening" };
 		this.o.started?.();
@@ -309,14 +308,13 @@ export class Talk {
 				break;
 			}
 			case "play": {
-				const live = this.live;
-				const c = live.clips.get(m.clip);
-				if (c) c.samples += m.pcm.length;
-				else live.clips.set(m.clip, { at: performance.now(), samples: m.pcm.length, rate: m.rate });
+				this.live.clips.sent(m.clip, m.pcm.length, m.rate, m.local);
 				ctx.voice.play(session, m.clip, m.pcm, { rate: m.rate, last: m.last });
 				break;
 			}
 			case "flush":
+				this.live.clips.flush();
+
 				ctx.voice.flush(session);
 				break;
 			case "cut":
@@ -349,8 +347,12 @@ export class Talk {
 				this.o.log?.(`voice: ${m.text}`);
 				this.o.record?.({ e: "error", session, text: m.text });
 				break;
+			case "step":
+				this.o.record?.({ e: "step", session, turn: m.turn, step: m.step, ...(m.plugin ? { plugin: m.plugin } : {}), ...(m.kind ? { kind: m.kind } : {}), ...(m.ms !== undefined ? { ms: m.ms } : {}) });
+				break;
 			case "heard":
 				break;
+
 		}
 	}
 

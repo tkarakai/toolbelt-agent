@@ -74,6 +74,12 @@ export type EngineConfig = {
 	 * leaves it playing until it's heard: a request then stops it, an acknowledgement lets it go on.
 	 */
 	bargeInMs: number;
+	/** Still talking over it after a check that didn't stop it: checked again this often (0: once). */
+	bargeInAgainMs: number;
+	/** How alike a turn must sound to the voiceprint when it began over the voice (whose echo blurs it); the lower of this and `speakerThreshold`. */
+	speakerOver: number;
+	/** Words that match the voice's own are still the person's when the voice check scores this much (full-length speech; 0–1). */
+	echoOverrule: number;
 };
 
 export const ENGINE_DEFAULTS: EngineConfig = {
@@ -105,6 +111,9 @@ export const ENGINE_DEFAULTS: EngineConfig = {
 	ownSeconds: 6,
 	ownVoice: 0.6,
 	bargeInMs: 1200,
+	bargeInAgainMs: 500,
+	speakerOver: 0.4,
+	echoOverrule: 0.6,
 };
 
 /** The voice's own phrases: what each is for. */
@@ -142,6 +151,15 @@ export type TurnSummary = {
 	own?: number;
 	/** Why it was taken for the voice's echo: its words, or its sound. */
 	echoBy?: "words" | "voice";
+	/** Its words matched the voice's, but the voice check said it was the person. */
+	echoOverruled?: true;
+	/** Talking over the voice: how often it was checked for stopping the voice. */
+	bargeChecks?: number;
+	/** While the agent worked on it: tool calls, the longest stretch with nothing said or playing (outside approval waits), reminders said, time waiting for an approval. */
+	tools?: number;
+	longestQuietMs?: number;
+	stills?: number;
+	waitedMs?: number;
 };
 
 export type EngineOut =
@@ -152,13 +170,15 @@ export type EngineOut =
 	/** The person's turn, as it goes to the agent; `continues`: it replaces the last turn (joined). */
 	| { type: "heard"; turn: number; text: string; continues?: number }
 	/** Audio to play: a clip is one phrase, in chunks; `last` on its final one. */
-	| { type: "play"; clip: string; pcm: Int16Array; rate: number; last: boolean }
+	| { type: "play"; clip: string; pcm: Int16Array; rate: number; last: boolean; /** One of the voice's own phrases, not the answer. */ local?: PhraseKind | "bye" }
 	| { type: "flush" }
 	/** What the person heard of an answer that was cut short (to mark the chat). */
 	| { type: "cut"; turn: number; spoken: string }
 	/** The conversation ended itself after quiet. */
 	| { type: "end"; reason: "quiet" }
 	| { type: "turn"; summary: TurnSummary }
+	/** What happened while a turn was answered, for the voice log (never words): a tool call, an approval wait starting or ending, the voice saying one of its own phrases. */
+	| { type: "step"; turn: number; step: "tool" | "waiting" | "waited" | "catching-up" | "said"; plugin?: string; kind?: PhraseKind; ms?: number }
 	| { type: "error"; text: string };
 
 export type EngineDeps = {
@@ -190,7 +210,7 @@ type Live = {
 	/** The agent started acting (a tool call, an approval): a new request waits for it instead of cancelling it. */
 	acting: boolean;
 	/** Says something of the voice's own in this reply's turn (between its phrases). */
-	say?: (text: string) => void;
+	say?: (text: string, kind: PhraseKind) => void;
 	continues?: number;
 	summary: TurnSummary;
 };
@@ -229,8 +249,11 @@ export class VoiceEngine {
 	private speaking = false;
 	/** Clips sent and not reported played or stopped yet. */
 	private outstanding = new Set<string>();
-	/** Speech while the voice speaks or the agent works: `checked` once it was long enough to stop the voice. */
-	private tentative: { startClock: number; checked?: boolean } | null = null;
+	/**
+	 * Speech while the voice speaks or the agent works. Once it's long enough it's checked for
+	 * stopping the voice (`nextMs` of speech), and again while it goes on; `done` when it can't.
+	 */
+	private tentative: { startClock: number; nextMs: number; checks: number; done?: boolean } | null = null;
 	private speechStartAt = 0;
 	/** The speech being heard began while the voice was playing. */
 	private over = false;
@@ -469,7 +492,7 @@ export class VoiceEngine {
 	private async sayBye() {
 		const clip = `l${++this.local.n}`;
 		this.byeClip = clip;
-		const started = await this.speakLocal(BYE, clip);
+		const started = await this.speakLocal(BYE, "bye", clip);
 		// Unless something happened meanwhile (the person spoke), it ends without the goodbye.
 		if (!started && this.byeClip === clip && !this.closed) {
 			this.byeClip = null;
@@ -504,7 +527,7 @@ export class VoiceEngine {
 				this.speechStartAt = this.now();
 				this.over = this.outstanding.size > 0 || this.speechStartAt - this.lastPlayedAt <= this.config.overMs;
 				if (this.busy) {
-					this.tentative = { startClock: e.atMs };
+					this.tentative = { startClock: e.atMs, nextMs: this.config.bargeInMs, checks: 0 };
 				} else this.tentative = null;
 				this.holding = false;
 			} else if (e.kind === "speech-confirmed") {
@@ -532,17 +555,27 @@ export class VoiceEngine {
 					startAt: this.speechStartAt,
 					over: this.over,
 					overBye: this.overBye,
+					bargeChecks: t?.checks ?? 0,
 				});
 			}
 		}
-		// Long enough over the voice to be more than "yeah": it stops.
-		if (this.tentative && this.outstanding.size > 0 && this.current?.audibleAt !== undefined && this.detector.voicedMs >= this.config.bargeInMs && !this.tentative.checked) {
-			this.tentative.checked = true;
-			// Not over an answer's first moments (its echo, before the phone's echo cancelling has
-			// settled), and not when it sounds like the voice itself: those wait until they're heard.
+		// Long enough over the voice to be more than "yeah": it stops. A check that doesn't stop it (the
+		// voice's echo blurs the voiceprint at first) is made again while the person keeps talking.
+		const t = this.tentative;
+		if (t && !t.done && this.outstanding.size > 0 && this.current?.audibleAt !== undefined && this.detector.voicedMs >= t.nextMs) {
+			t.checks++;
+			t.nextMs = this.detector.voicedMs + this.config.bargeInAgainMs;
+			if (this.config.bargeInAgainMs <= 0) t.done = true;
 			const audio = this.detector.currentAudio();
+			const speaker = await this.speakerScore(audio, undefined, false);
+			// Speech that began over an answer's first moments (before the phone's echo cancelling has
+			// settled) is most likely its echo: without a voiceprint to say otherwise it waits until it's
+			// heard; with one, it can stop the voice once those moments are over.
 			const early = this.speechStartAt - this.playingSince < this.config.firstPhraseMs;
-			if (!early && (await this.soundsLikeMe(audio)) && !this.isOwn(await this.ownScore(audio))) this.interrupt("barge-in");
+			if (early && !speaker) t.done = true;
+			else if (early && this.now() - this.playingSince < this.config.firstPhraseMs) {
+				// not yet
+			} else if ((!speaker || speaker.score >= speaker.threshold * 0.8) && !this.isOwn(await this.ownScore(audio))) this.interrupt("barge-in");
 		}
 		this.show();
 	}
@@ -563,14 +596,17 @@ export class VoiceEngine {
 	 * How much this sounds like the voiceprint. A short continuation is scored together with the
 	 * turn it continues. Under 1.5 s of speech the score is unreliable, so the bar drops to 40%.
 	 */
-	private async speakerScore(audio: Float32Array, prior?: Float32Array, relaxShort = true) {
+	private async speakerScore(audio: Float32Array, prior?: Float32Array, relaxShort = true, over = false) {
 		const s = this.d.speaker;
 		if (!this.config.onlyMe || !s?.voiceprint) return null;
 		try {
 			const clip = prior && trimSilence(audio).length < 1.5 * RATE ? concat([prior, audio]) : audio;
 			const seconds = trimSilence(clip).length / RATE;
 			const { vector } = await s.encoder.embed(clip);
-			const threshold = relaxShort && seconds < 1.5 ? this.config.speakerThreshold * 0.4 : this.config.speakerThreshold;
+			// Over the voice, its echo mixes in and pulls the score down (the person scored 0.36–0.64
+			// there, its echo under 0.2): a lower bar, still above another voice's 0.1–0.3.
+			const full = over ? Math.min(this.config.speakerThreshold, this.config.speakerOver) : this.config.speakerThreshold;
+			const threshold = relaxShort && seconds < 1.5 ? this.config.speakerThreshold * 0.4 : full;
 			return { score: cosine(vector, s.voiceprint), threshold };
 		} catch {
 			return null; // too short to tell: let it through
@@ -583,7 +619,7 @@ export class VoiceEngine {
 		return !r || r.score >= r.threshold * 0.8;
 	}
 
-	private async respond(audio: Float32Array, t: { endReason: string; silenceMs?: number; endClock: number; startClock: number; transcript?: string; pauses?: PauseRecord[]; startAt: number; over?: boolean; overBye?: boolean }) {
+	private async respond(audio: Float32Array, t: { endReason: string; silenceMs?: number; endClock: number; startClock: number; transcript?: string; pauses?: PauseRecord[]; startAt: number; over?: boolean; overBye?: boolean; bargeChecks?: number }) {
 		if (this.closed) return;
 		const id = ++this.turnId;
 		const resumed = this.resumes(t.startClock, t.startAt) ? this.current : null;
@@ -595,11 +631,11 @@ export class VoiceEngine {
 				this.d.out({ type: "error", text: `Speech-to-text failed: ${e.message}` });
 				return { text: "", ms: 0 };
 			}),
-			this.speakerScore(audio, resumed?.audio),
+			this.speakerScore(audio, resumed?.audio, true, over),
 			over ? this.ownScore(audio) : Promise.resolve(null),
 		]);
 		const text = stt.text.trim();
-		const base = { endReason: t.endReason, speechSeconds: audio.length / RATE, silenceMs: t.silenceMs, sttReused: t.transcript !== undefined, sttMs: performance.now() - t0, ...(over ? { over } : {}), ...(own !== null ? { own: Math.round(own * 100) / 100 } : {}) };
+		const base: Omit<TurnSummary, "id" | "heard" | "firstPhraseMs" | "firstAudioMs" | "interrupted"> = { endReason: t.endReason, speechSeconds: audio.length / RATE, silenceMs: t.silenceMs, sttReused: t.transcript !== undefined, sttMs: performance.now() - t0, ...(over ? { over } : {}), ...(own !== null ? { own: Math.round(own * 100) / 100 } : {}), ...(t.bargeChecks ? { bargeChecks: t.bargeChecks } : {}) };
 		let heard: Heard | { kind: "not-me"; reason: string } = this.config.ignoreNoise
 			? heardAs(text, { asked: this.lastHeard().trim().endsWith("?"), names: Object.values(this.d.names ?? {}) })
 			: { kind: text ? "request" : "empty", reason: "" };
@@ -608,7 +644,13 @@ export class VoiceEngine {
 		// Its words, or (whatever the words) its sound, unless the voice check says it's the person.
 		// "Stop" always stops.
 		const mine = !!speaker && speaker.score >= speaker.threshold;
-		const echoBy = heard.kind === "stop" || !text ? null : this.echo(text, over) ? ("words" as const) : !mine && this.isOwn(own) ? ("voice" as const) : null;
+		// Words can match the voice's when the person repeats them ("…back to To do? No, to the
+		// inbox"): a clear voiceprint match on full-length speech says it's the person. (Speech
+		// mixed with a loud echo scored up to 0.57, so the bar is above that.)
+		const clearlyMe = !!speaker && audio.length >= 1.5 * RATE && speaker.score >= this.config.echoOverrule;
+		const wordsEcho = heard.kind !== "stop" && !!text && this.echo(text, over);
+		const echoBy = heard.kind === "stop" || !text ? null : wordsEcho && !clearlyMe ? ("words" as const) : !mine && this.isOwn(own) ? ("voice" as const) : null;
+		if (wordsEcho && !echoBy) base.echoOverruled = true;
 		if (echoBy) {
 			this.d.out({ type: "turn", summary: { id, ...base, heard: "echo", echoBy, ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
 			this.show();
@@ -660,7 +702,7 @@ export class VoiceEngine {
 		if (!resumed && cur && !cur.done && cur.acting && !cur.audibleAt) {
 			this.queued = { id, text: said, audio, endClock, base, speaker };
 			const p = this.phrase("queued");
-			if (p) cur.say?.(p);
+			if (p) cur.say?.(p, "queued");
 			return;
 		}
 		if (this.busy) this.interrupt(resumed ? "resumed" : "barge-in");
@@ -677,7 +719,7 @@ export class VoiceEngine {
 	private async speakAnswer(live: Live) {
 		const { abort, id, summary } = live;
 		const t0 = performance.now();
-		const queue: { text: string; local: boolean }[] = [];
+		const queue: { text: string; local?: PhraseKind }[] = [];
 		let wake: (() => void) | null = null;
 		let answered = false;
 		let said = false;
@@ -700,7 +742,7 @@ export class VoiceEngine {
 				}
 				const { text, local } = next;
 				const clip = `t${id}.${++n}`;
-				live.phrases.set(clip, { text, played: false, local });
+				live.phrases.set(clip, { text, played: false, local: !!local });
 				this.said.push({ text, at: this.now() });
 				let started = false;
 				try {
@@ -720,36 +762,42 @@ export class VoiceEngine {
 							}
 							lastProgress = performance.now();
 							this.hearOwn(chunk, rate);
-							this.d.out({ type: "play", clip, pcm: toPcm16(chunk, rate), rate: OUT_RATE, last: false });
+							this.d.out({ type: "play", clip, pcm: toPcm16(chunk, rate), rate: OUT_RATE, last: false, ...(local ? { local } : {}) });
 							this.show();
 						},
 					});
 				} catch (e) {
 					if (!abort.signal.aborted) this.d.out({ type: "error", text: `Text-to-speech failed: ${(e as Error).message}` });
 				}
-				if (started && !abort.signal.aborted) this.d.out({ type: "play", clip, pcm: new Int16Array(0), rate: OUT_RATE, last: true });
+				if (started && !abort.signal.aborted) this.d.out({ type: "play", clip, pcm: new Int16Array(0), rate: OUT_RATE, last: true, ...(local ? { local } : {}) });
 			}
 		})();
 		const splitter = new PhraseSplitter();
-		const say = (phrase: string, local = false) => {
+		const step = (m: Omit<Extract<EngineOut, { type: "step" }>, "type" | "turn">) => this.d.out({ type: "step", turn: id, ...m });
+		const say = (phrase: string, local?: PhraseKind) => {
 			const text = local ? phrase : speakable(phrase);
 			if (!text) return;
 			if (!local) summary.firstPhraseMs ??= performance.now() - t0;
+			else step({ step: "said", kind: local });
 			said = true;
 			lastProgress = performance.now();
-			queue.push({ text, local });
+			queue.push({ text, ...(local ? { local } : {}) });
 			wake?.();
 		};
-		live.say = (text) => say(text, true);
+		live.say = (text, kind) => say(text, kind);
+		let waitedSince = 0;
 		// Nothing said a while after the question: "One sec." Then, after long quiet stretches, that
 		// it's still on it.
 		let tools = 0;
 		const still = setInterval(() => {
 			if (answered || abort.signal.aborted || this.waiting || queue.length || this.outstanding.size) return;
+			// The longest the person has heard nothing while it works (an approval wait aside).
+			const quiet = Math.round(performance.now() - lastProgress);
+			if (quiet > (summary.longestQuietMs ?? 0)) summary.longestQuietMs = quiet;
 			if (!said && this.config.ack) {
 				if (performance.now() - t0 >= this.config.ackAfterMs) {
 					const p = this.phrase("ack");
-					if (p) say(p, true);
+					if (p) say(p, "ack");
 				}
 				return;
 			}
@@ -758,7 +806,8 @@ export class VoiceEngine {
 			const p = this.phrase("still");
 			if (!p) return;
 			stills++;
-			say(p, true);
+			summary.stills = stills;
+			say(p, "still");
 		}, 100);
 		let answer = "";
 		try {
@@ -769,21 +818,32 @@ export class VoiceEngine {
 					for (const p of splitter.push(e.text)) say(p);
 				} else if (e.kind === "tool") {
 					live.acting = true;
+					summary.tools = (summary.tools ?? 0) + 1;
+					step({ step: "tool", ...(e.plugin ? { plugin: e.plugin } : {}) });
 					if (this.config.ack && this.config.ackTools > 0 && !said && ++tools >= this.config.ackTools) {
 						const p = this.phrase("ack");
-						if (p) say(p, true);
+						if (p) say(p, "ack");
 					}
 				} else if (e.kind === "catching-up") {
 					if (e.on && !this.catchingUp) {
+						step({ step: "catching-up" });
 						const p = this.phrase("catchingUp");
 						if (p) {
-							say(p, true);
+							say(p, "catchingUp");
 							stills = 1; // it said why it's quiet: the next reminder waits the longer interval
 						}
 					}
 					this.catchingUp = e.on;
 					this.show();
 				} else if (e.kind === "waiting") {
+					if (e.on && !this.waiting) {
+						waitedSince = performance.now();
+						step({ step: "waiting" });
+					} else if (!e.on && this.waiting) {
+						const ms = Math.round(performance.now() - waitedSince);
+						summary.waitedMs = (summary.waitedMs ?? 0) + ms;
+						step({ step: "waited", ms });
+					}
 					this.waiting = e.on;
 					if (e.on) {
 						live.acting = true;
@@ -792,7 +852,7 @@ export class VoiceEngine {
 						if (performance.now() - toldWaiting > 20_000) {
 							toldWaiting = performance.now();
 							const p = this.phrase("waiting");
-							if (p) say(p, true);
+							if (p) say(p, "waiting");
 						}
 					} else lastProgress = performance.now();
 					this.show();
@@ -830,15 +890,15 @@ export class VoiceEngine {
 		const cur = this.current;
 		if (cur && !cur.done && cur.say) {
 			const p = this.phrase("still");
-			if (p) cur.say(p);
+			if (p) cur.say(p, "still");
 		} else {
 			const p = this.phrase("here");
-			if (p) void this.speakLocal(p);
+			if (p) void this.speakLocal(p, "here");
 		}
 	}
 
 	/** Says something of its own outside an answer. */
-	private async speakLocal(text: string, clip = `l${++this.local.n}`): Promise<boolean> {
+	private async speakLocal(text: string, kind: PhraseKind | "bye", clip = `l${++this.local.n}`): Promise<boolean> {
 		const abort = new AbortController();
 		this.local.abort = abort;
 		this.said.push({ text, at: this.now() });
@@ -854,12 +914,13 @@ export class VoiceEngine {
 						this.outstanding.add(clip);
 					}
 					this.hearOwn(chunk, rate);
-					this.d.out({ type: "play", clip, pcm: toPcm16(chunk, rate), rate: OUT_RATE, last: false });
+					this.d.out({ type: "play", clip, pcm: toPcm16(chunk, rate), rate: OUT_RATE, last: false, local: kind });
 					this.show();
 				},
 			});
 		} catch {}
-		if (started && !abort.signal.aborted) this.d.out({ type: "play", clip, pcm: new Int16Array(0), rate: OUT_RATE, last: true });
+		if (started && !abort.signal.aborted) this.d.out({ type: "play", clip, pcm: new Int16Array(0), rate: OUT_RATE, last: true, local: kind });
+
 		return started && !abort.signal.aborted;
 	}
 }

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { VoiceLog } from "../src/voicelog";
+import { PlaybackClock, VoiceLog } from "../src/voicelog";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -55,5 +55,48 @@ describe("the voice log", () => {
 		const log = new VoiceLog(join(f, "log.jsonl"));
 		writeFileSync(join(f, ".."), "");
 		expect(() => log.write({ e: "start" })).not.toThrow();
+	});
+});
+
+describe("the playback clock", () => {
+	// Clips are made faster than they play: the device queues them, so each starts once the one
+	// before has played. Counting from when it was sent made lateness climb through an answer.
+	test("a queued clip is late by the delay only, not by the clips before it", () => {
+		let now = 0;
+		const c = new PlaybackClock(() => now);
+		c.sent("t1.1", 24000 * 2, 24000); // 2 s
+		now = 100;
+		c.sent("t1.2", 24000 * 3, 24000); // 3 s, queued behind the first
+		now = 2150;
+		expect(c.done("t1.1", "played")).toEqual({ seconds: 2, lateMs: 150 });
+		now = 5150;
+		expect(c.done("t1.2", "played")).toEqual({ seconds: 3, lateMs: 150 });
+	});
+
+	test("after a pause a clip starts when it's sent; a clip sent in chunks counts all of them", () => {
+		let now = 0;
+		const c = new PlaybackClock(() => now);
+		c.sent("t1.1", 24000, 24000);
+		now = 1100;
+		c.done("t1.1", "played");
+		now = 10_000;
+		c.sent("t2.1", 12000, 24000, "ack");
+		c.sent("t2.1", 12000, 24000, "ack");
+		now = 11_090;
+		expect(c.done("t2.1", "played")).toEqual({ seconds: 1, local: "ack", lateMs: 90 });
+	});
+
+	test("a stopped clip has no lateness, and what was queued after it is gone", () => {
+		let now = 0;
+		const c = new PlaybackClock(() => now);
+		c.sent("t1.1", 24000 * 5, 24000);
+		c.sent("t1.2", 24000 * 5, 24000);
+		now = 1000;
+		expect(c.done("t1.1", "stopped")).toEqual({ seconds: 5 });
+		c.flush();
+		c.sent("t2.1", 24000, 24000);
+		now = 2100;
+		expect(c.done("t2.1", "played")).toEqual({ seconds: 1, lateMs: 100 });
+		expect(c.done("nope", "played")).toBeNull();
 	});
 });

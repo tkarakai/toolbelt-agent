@@ -545,6 +545,166 @@ describe("the voice engine", () => {
 	});
 });
 
+// Shapes from real conversations (invented words): talking over the voice for seconds while its
+// echo blurred the voiceprint, a reply over the voice refused at 0.49, the person repeating the
+// voice's words, and long silent work the log couldn't explain.
+describe("talking over the voice", () => {
+	const vp = Float32Array.from({ length: 64 }, (_, i) => (i === 0 ? 1 : 0));
+
+	test("talking on over it is checked again: once the voiceprint is clear, it stops", async () => {
+		let score = 1;
+		const h = harness({ said: ["What's overdue in Houses?", "No wait, I meant the roofer invoice, hello?"], config: { onlyMe: true }, voiceprint: vp, score: () => score });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.engine.played("t1.1", "played");
+		h.advance(2500);
+		score = 0.3; // its echo mixed in: not clearly the person yet
+		await h.feed(loud(1.4));
+		expect(types(h.out)).not.toContain("flush");
+		score = 0.7;
+		await h.feed(loud(0.6));
+		expect(types(h.out)).toContain("flush");
+		await h.feed(quiet(0.6));
+		const turn = h.out.find((m) => m.type === "turn" && m.summary.id === 2);
+		expect(turn).toMatchObject({ summary: { bargeChecks: 2 } });
+		h.engine.close();
+	});
+
+	test("checked only once, as before, when checking again is off", async () => {
+		let score = 1;
+		const h = harness({ said: ["What's overdue in Houses?", "No wait, I meant the roofer invoice, hello?"], config: { onlyMe: true, bargeInAgainMs: 0 }, voiceprint: vp, score: () => score });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.engine.played("t1.1", "played");
+		h.advance(2500);
+		score = 0.3;
+		await h.feed(loud(1.4));
+		score = 0.7;
+		await h.feed(loud(2));
+		expect(types(h.out)).not.toContain("flush");
+		h.engine.close();
+	});
+
+	test("speech begun over its first moments stops it once they're over, when the voiceprint says it's you", async () => {
+		const h = harness({ said: ["What's overdue in Houses?", "Hello? Hello? Can you put it back in the inbox?"], config: { onlyMe: true }, voiceprint: vp, score: () => 1 });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await h.feed(loud(1.5)); // straight away: could be its echo
+		expect(types(h.out)).not.toContain("flush");
+		await h.feed(loud(1));
+		expect(types(h.out)).toContain("flush");
+		h.engine.close();
+	});
+
+	test("without a voiceprint, long speech begun over its first moments still waits to be heard", async () => {
+		const h = harness({ said: ["What's overdue in Houses?"], transcripts: ["What's overdue in Houses?", "Three tasks are overdue the oldest is the roofer"] });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await h.feed(loud(1.5)); // (the test clock moves a feed at a time: this one is within its first moments)
+		await h.feed(loud(1.5));
+		expect(types(h.out)).not.toContain("flush");
+		h.engine.close();
+	});
+
+	test("a reply over the voice is held to a lower voiceprint bar; another voice is still refused", async () => {
+		const answer = () => [{ kind: "text", text: "Pizza is still in the Inbox. Want me to accept it?" } as AnswerEvent];
+		let score = 1;
+		const h = harness({ said: [], transcripts: ["Is everything accepted?", "Yes please, accept it and the rest."], answer, config: { onlyMe: true }, voiceprint: vp, score: () => score });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.engine.played("t1.1", "played");
+		h.advance(2500);
+		score = 0.45; // the person, over its echo (0.49 was refused against 0.5)
+		await h.feed(concat(loud(1.6), quiet(0.6)));
+		expect(h.asked.map((a) => a.text)).toEqual(["Is everything accepted?", "Yes please, accept it and the rest."]);
+		expect(h.out.find((m) => m.type === "turn" && m.summary.id === 2)).toMatchObject({ summary: { heard: "request", over: true, speaker: { threshold: 0.4 } } });
+		h.engine.close();
+
+		score = 1;
+		const other = harness({ said: [], transcripts: ["Is everything accepted?", "Did you see the game last night?"], answer, config: { onlyMe: true }, voiceprint: vp, score: () => score });
+		await other.feed(concat(loud(1), quiet(0.5)));
+		other.engine.played("t1.1", "played");
+		other.advance(2500);
+		score = 0.2;
+		await other.feed(concat(loud(1.6), quiet(0.6)));
+		expect(other.asked).toHaveLength(1);
+		expect(other.out.find((m) => m.type === "ignored")).toMatchObject({ reason: "not-me" });
+		other.engine.close();
+	});
+
+	test("not over the voice, the full bar holds", async () => {
+		let score = 1;
+		const h = harness({ said: [], transcripts: ["Is everything accepted?", "Yes please, accept it and the rest."], config: { onlyMe: true }, voiceprint: vp, score: () => score });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		for (const c of clips(h.out)) h.engine.played(c, "played");
+		h.advance(5000);
+		score = 0.45;
+		await h.feed(concat(loud(1.6), quiet(0.6)));
+		expect(h.asked).toHaveLength(1);
+		expect(h.out.find((m) => m.type === "ignored")).toMatchObject({ reason: "not-me" });
+		h.engine.close();
+	});
+
+	test("repeating the voice's words is the person's when the voiceprint is clear; a blurred match stays its echo", async () => {
+		const answer = () => [{ kind: "text", text: "Should I move the roofer invoice back to To do? It is settled now." } as AnswerEvent];
+		const run = async (score: number) => {
+			let s = 1;
+			const h = harness({ said: [], transcripts: ["Put the roofer invoice back.", "move the roofer invoice back to the inbox"], answer, config: { onlyMe: true }, voiceprint: vp, score: () => s });
+			await h.feed(concat(loud(1), quiet(0.5)));
+			h.engine.played("t1.1", "played");
+			h.advance(2500);
+			s = score;
+			await h.feed(concat(loud(2), quiet(0.6)));
+			h.engine.close();
+			return h;
+		};
+		const me = await run(0.7);
+		expect(me.asked.map((a) => a.text)).toEqual(["Put the roofer invoice back.", "move the roofer invoice back to the inbox"]);
+		expect(me.out.find((m) => m.type === "turn" && m.summary.id === 2)).toMatchObject({ summary: { heard: "request", echoOverruled: true } });
+		const blurred = await run(0.55);
+		expect(blurred.asked).toHaveLength(1);
+		expect(blurred.out.find((m) => m.type === "turn" && m.summary.id === 2)).toMatchObject({ summary: { heard: "echo", echoBy: "words" } });
+	});
+});
+
+describe("what the voice log learns of a turn", () => {
+	test("tool calls, approval waits and the voice's own phrases are reported as steps, and counted in the turn", async () => {
+		const h = harness({
+			said: ["Move the roofer invoice to the inbox."],
+			answer: () => [{ kind: "tool", plugin: "ontrack" }, { kind: "tool", plugin: "ontrack" }, { kind: "waiting", on: true }, { kind: "waiting", on: false }, { kind: "text", text: "Done, it's in the inbox." }],
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		const steps = h.out.flatMap((m) => (m.type === "step" ? [m.step + (m.kind ? `:${m.kind}` : "") + (m.plugin ? `:${m.plugin}` : "")] : []));
+		expect(steps).toEqual(["tool:ontrack", "tool:ontrack", "said:ack", "waiting", "said:waiting", "waited"]);
+		const plays = h.out.filter((m) => m.type === "play" && !m.last) as Extract<EngineOut, { type: "play" }>[];
+		expect(plays.map((p) => p.local ?? "answer")).toEqual(["ack", "waiting", "answer"]);
+		for (const c of clips(h.out)) h.engine.played(c, "played");
+		await settle();
+		const turn = h.out.find((m) => m.type === "turn") as Extract<EngineOut, { type: "turn" }>;
+		expect(turn.summary).toMatchObject({ tools: 2 });
+		expect(turn.summary.waitedMs).toBeGreaterThanOrEqual(0);
+		h.engine.close();
+	});
+
+	test("the longest stretch with nothing heard while it works is in the turn", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((r) => (release = r));
+		const h = harness({
+			said: ["Clean up my tasks."],
+			config: { stillFirstMs: 0, ack: false },
+			stream: async function* () {
+				yield { kind: "tool" };
+				await gate;
+				yield { kind: "text", text: "All done." };
+			},
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await new Promise((r) => setTimeout(r, 400));
+		release();
+		await settle();
+		for (const c of clips(h.out)) h.engine.played(c, "played");
+		await settle();
+		const turn = h.out.find((m) => m.type === "turn") as Extract<EngineOut, { type: "turn" }>;
+		expect(turn.summary.longestQuietMs).toBeGreaterThanOrEqual(300);
+		h.engine.close();
+	});
+});
+
 function concat(...parts: Float32Array[]) {
 	const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
 	let o = 0;

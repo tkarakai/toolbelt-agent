@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- Talking over the assistant stops it more reliably. When you keep talking, it checks again every half second whether it's you, instead of deciding once after the first 1.2 seconds, while its own echo can still blur your voice. Before, it could keep talking over you for many seconds.
+- With **Only answer me**, a reply you start while the assistant is still talking is accepted at a slightly lower voice match (0.4 instead of 0.5), because its echo makes your voice harder to recognise. Other voices still score well below that.
+- Repeating the assistant's own words ("…back to To do? No, to the inbox") is no longer dropped as its echo when your voice is clearly recognised.
+- **Advanced** voice settings have three new entries: how often it checks again while you talk over it, the voice match it needs then, and how clear your voice must be to win over matching words.
+- The voice log now shows what happened while the assistant worked: each tool call, approval waits and how long they took, and when it said one of its own phrases. Each turn also records its longest stretch with nothing to hear. The playback delay it records is now the real delay. Before, it also counted the time clips waited behind each other, which made it look as if seconds were lost.
 
 ## 0.8.0 — 2026-12-08
 - Voice settings has an **Advanced** section for trying how the assistant behaves, with every change taking effect at once, even in a conversation. Each setting says what it does and its default, and a reset puts them all back.

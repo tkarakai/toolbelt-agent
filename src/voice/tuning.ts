@@ -40,14 +40,17 @@ export const TUNING: Tuning[] = [
 	ms("resumeMs", "turns", "Join a follow-up said within", "Words that come right after its answer start join your question. 0: never.", [0, 1500, 2500, 4000], 15_000, "Never"),
 
 	ms("bargeInMs", "over", "Stop talking when you've spoken for", "A short “yeah” doesn't stop it; this much speech does.", [600, 1200, 2000, 3000], 10_000),
+	ms("bargeInAgainMs", "over", "…and checks again every", "While you keep talking over it, in case its echo made you hard to recognise at first. 0: only once.", [0, 300, 500, 1000], 5000, "Once"),
 	{ key: "ignoreNoise", group: "over", label: "Ignore um, mm-hmm and single words", description: "They get no answer. Off: everything you say is a request.", kind: "switch" },
 	{ key: "speakerThreshold", group: "over", label: "How alike your voice must be", description: "With Only answer my voice: higher is stricter (0–1).", kind: "score", presets: [0.3, 0.4, 0.5, 0.6, 0.7], min: 0, max: 1 },
+	{ key: "speakerOver", group: "over", label: "…when you talk over it", description: "Its echo blurs your voice, so it asks for less then (the lower of the two).", kind: "score", presets: [0.3, 0.4, 0.5], min: 0, max: 1 },
 
 	ms("firstPhraseMs", "echo", "Settling time when it starts speaking", "A phone's echo cancelling needs a moment; speech in it is judged by what it says, not its length.", [0, 1000, 2000, 3000], 10_000, "None"),
 	{ key: "firstPhraseWords", group: "echo", label: "Words that count as its echo then", description: "That few words, other than “stop”, get no answer in that moment.", kind: "count", presets: [0, 2, 3, 5], min: 0, max: 20 },
 	ms("echoMs", "echo", "Echo can arrive up to", "Speech ending this soon after it last spoke might be its echo.", [1000, 2500, 4000], 15_000),
 	ms("overMs", "echo", "Counts as over its voice up to", "Speech starting this soon after a clip ended still counts as talking over it.", [100, 300, 600], 5000),
 	{ key: "ownSeconds", group: "echo", label: "Seconds of its voice it learns from", description: "How much of what it said it keeps to recognise its own sound.", kind: "count", presets: [3, 6, 10], min: 1, max: 30 },
+	{ key: "echoOverrule", group: "echo", label: "Your voice wins over matching words at", description: "Repeating its words is still you when your voice is this clear (0–1; 1: never).", kind: "score", presets: [0.5, 0.6, 0.7, 1], min: 0, max: 1 },
 	{ key: "ownVoice", group: "echo", label: "How alike counts as its own voice", description: "Higher takes only clear echoes, so you're never dropped for one (0–1).", kind: "score", presets: [0.4, 0.5, 0.6, 0.7, 0.8], min: 0, max: 1 },
 	ms("refusedRecentMs", "echo", "“Are you there?” answers a refused turn within", "A request it ignored this recently is answered when you ask.", [10_000, 20_000, 40_000], 120_000),
 ];

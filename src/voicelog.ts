@@ -55,3 +55,38 @@ export class VoiceLog {
 		return this.o.now?.() ?? Date.now();
 	}
 }
+
+/**
+ * When each clip sent to the device should finish playing, to tell from its "played" report how
+ * late that came: the delay of the network and the device's buffer. Clips are made faster than they
+ * play, so they queue on the device: one can only start once those before it have played.
+ */
+export class PlaybackClock {
+	private end = 0;
+	private clips = new Map<string, { at: number; samples: number; rate: number; local?: string }>();
+
+	constructor(private readonly now: () => number = () => performance.now()) {}
+
+	/** Audio of a clip went out (`local`: one of the voice's own phrases). */
+	sent(clip: string, samples: number, rate: number, local?: string) {
+		let c = this.clips.get(clip);
+		if (c) c.samples += samples;
+		else this.clips.set(clip, (c = { at: Math.max(this.now(), this.end), samples, rate, ...(local ? { local } : {}) }));
+		this.end = c.at + (c.samples / c.rate) * 1000;
+	}
+
+	/** Whatever was queued was dropped. */
+	flush() {
+		this.end = 0;
+	}
+
+	/** The device finished a clip or cut it short: what the log says of it (null for an unknown clip). */
+	done(clip: string, outcome: "played" | "stopped"): { seconds: number; local?: string; lateMs?: number } | null {
+		const c = this.clips.get(clip);
+		this.clips.delete(clip);
+		if (outcome === "stopped") this.end = 0; // a stopped clip ends early, so it says nothing of the delay
+		if (!c) return null;
+		const ms = (c.samples / c.rate) * 1000;
+		return { seconds: Math.round(ms / 10) / 100, ...(c.local ? { local: c.local } : {}), ...(outcome === "played" ? { lateMs: Math.round(this.now() - c.at - ms) } : {}) };
+	}
+}
