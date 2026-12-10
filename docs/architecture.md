@@ -379,12 +379,16 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     stops; check-ins ("Are you still there?", "Hello?", `isCheckIn`) are answered by the voice.
   - `speaker.ts` and `fbank.ts`: the CAM++ voiceprint (Kaldi fbank in TypeScript), cosine against
     the enrolled one, threshold 0.5 (0.2 under 1.5 s of speech, a short continuation scored with
-    the turn it continues); "stop" works for anyone.
+    the turn it continues; 0.4 for speech that began over the voice, `speakerOver`, since its echo
+    pulls the person's score down); "stop" works for anyone.
   - `speech.ts`: speech-to-text (`/audio/transcriptions`) and streamed text-to-speech
     (`/audio/speech`, a WAV header then PCM) on Direct's model server's address and key.
   - `engine.ts`: replies run beside turn detection. Talking over the spoken answer leaves it at
-    full volume until 1.2 s of the person's voice stops it (`bargeInMs`, the full voiceprint bar); shorter speech is
-    decided once heard, so "yeah" lets the answer go on and a request stops it. "Yeah" or "sure"
+    full volume until 1.2 s of the person's voice stops it (`bargeInMs`, the full voiceprint bar);
+    a check that doesn't stop it is made again every 0.5 s while they keep talking
+    (`bargeInAgainMs`), as the echo can blur the first second. Speech that began in the voice's
+    first moments is checked by length only once those are over, and only with a voiceprint.
+    Shorter speech is decided once heard, so "yeah" lets the answer go on and a request stops it. "Yeah" or "sure"
     counts as answering only a question the person has heard play (`lastHeard`). While the agent works silently
     nothing is stopped until the turn is heard: a check-in gets "Still on it." (`STILL`) and the work
     goes on; a request replaces the turn while the agent is only thinking, but once it acts (a tool
@@ -400,7 +404,9 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     "I'm here." for a check-in while idle (`HERE`). A check-in in the person's voice within 20 s of
     a turn the voice check refused answers that turn instead (`refusedRecentMs`, as **That was
     me** would). Speech that ends while the voice plays, or within 2.5 s of it (`echoMs`), and is
-    mostly its own recent words in order (`echoes`: at least four words, 85% of them) is its echo
+    mostly its own recent words in order (`echoes`: at least four words, 85% of them) is its echo,
+    unless it's at least 1.5 s long and the voiceprint scores it 0.6 or more (`echoOverrule`): the
+    person repeating its words
     (a phone's speaker reaching the microphone): ignored without a note, and never answered by a
     check-in. Speech that began while the voice played (`over`, or within `overMs` of a clip
     ending) is held to less, since a phone's echo comes back short and garbled: two or three words
@@ -446,11 +452,16 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   line per event, kept 14 days (pruned when the plugin first writes in a run; a file over 2 MB
   loses its older half). `start` (the models, the settings), `warm` (what, ms), `turn` (the
   engine's `TurnSummary`: what it was heard as, seconds of speech, speech-to-text ms, the voice
-  check's score, `over`, `own`, `echoBy`, first phrase and first sound ms, why it was cut short;
-  plus `mic`: chunks since the last turn, how many arrived more than 250 ms after the one before
-  and the longest gap, which is the network holding audio up), `played` (a clip's length and how
-  long after it should have ended the device reported it: the delay of the network and the
-  device's buffer), `error` and `end`. Never the words or the audio.
+  check's score, `over`, `own`, `echoBy`, `echoOverruled`, `bargeChecks`, first phrase and first
+  sound ms, why it was cut short, and for an answered turn its `tools`, `waitedMs` for approvals,
+  `stills` and `longestQuietMs` with nothing heard while it worked; plus `mic`: chunks since the
+  last turn, how many arrived more than 250 ms after the one before and the longest gap, which is
+  the network holding audio up), `step` (during an answer: a tool call and its plugin, an approval
+  wait starting or `waited` with its ms, catching up, or the voice saying one of its own phrases,
+  by `kind`), `played` (a clip's length, `local` with the kind for the voice's own phrases, and
+  `lateMs`: how long after it should have ended the device reported it, the delay of the network
+  and the device's buffer; `PlaybackClock` counts a clip's length from when it could start, after
+  the clips queued before it), `error` and `end`. Never the words or the audio.
 - **Enrollment** uses the `enroll` composer (`voice.only`) on the "Only answer me" page: three
   sentences of at least 1.5 s each (`ENROLL_SENTENCES`), then the centroid is saved as
   `voice/voiceprint.json` (mode 600) and `onlyMe` is turned on.
