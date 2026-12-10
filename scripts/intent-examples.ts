@@ -39,6 +39,7 @@ export const EXAMPLES: Record<Intent, string[]> = {
 		"Enough.", "That's enough.", "Okay, enough.", "Cancel.", "Cancel that.", "Never mind.", "Nevermind.", "Forget it.", "Forget about it.",
 		"Hold on.", "Hold on a second.", "Wait.", "Wait, wait.", "Wait a second.", "Hang on.", "Hang on a sec.", "Pause.", "Stop stop stop.",
 		"You can stop now.", "No no no, stop.", "Stop right there.", "Don't do that, stop.", "Stop what you're doing.", "Cut it out.", "Zip it.",
+		"Okay, that's enough, thank you.", "Enough now, thanks.", "Thanks, that's enough.", "That's plenty, thanks.", "Alright, enough, thank you.",
 		"Okay, that's enough talking.", "Stop, I need to say something.", "Stop, you're not listening.", "Can you stop talking?", "Stop the update.",
 		"Shut up, shut up.", "Stop it, just stop.", "Please be quiet.", "Silence.", "Okay okay, stop.", "Quit talking.",
 	],
@@ -74,6 +75,7 @@ export const EXAMPLES: Record<Intent, string[]> = {
 		"Makes sense.", "Alright.", "All right.", "Oh, I see.", "Oh nice.", "Hm, okay.", "Okay, right.", "Ah, okay.", "Uh huh, yeah.",
 		"Yeah, yeah.", "Right, right.", "Oh wow.", "Fair enough.", "Good.", "Okay cool.", "Sure, sure.", "Oh, right.", "I hear you.",
 		"Okay, I'm listening.", "Go on.", "Keep going.", "And?",
+		"Okay then.", "Right then.", "Sure, okay then.", "Mm, okay then.", "Fine, okay.", "Okay then, sure.",
 	],
 	thanks: [
 		"Thanks buddy.", "Thank you, assistant.", "Thanks, you're a star.", "Thank you, that's all I needed.", "Appreciate it.", "I appreciate that.", "Thanks a bunch.", "Many thanks.", "Okay, thanks a lot.", "Thank you, perfect.", "Super, thanks.", "Excellent, thank you.",
@@ -88,6 +90,7 @@ export const EXAMPLES: Record<Intent, string[]> = {
 		"That's it for now.", "I'm done.", "That's all I've got.", "That's all I have.", "I'm done for now.", "Nothing else.", "Nothing else, thanks.", "No, that's all, thanks.", "We're done.",
 		"That'll be all.", "Okay, that's everything.", "Good night.", "Okay bye.", "Thanks, bye.", "I'm all set.", "All done, bye.", "Later.",
 		"You can stop listening now.", "End the conversation.", "Stop listening.", "We're finished.",
+		"I'm done, thank you.", "All set, thanks.", "That's all, thank you, bye.", "Done for today, thanks.", "I'm all finished, thanks.", "Okay, that's me done, thanks.",
 	],
 	repeat: [
 		"What?", "What did you say about the roofer?", "Sorry, can you say that slower?", "Say the last bit again.", "I missed the second item.", "Can you read that back?", "Again please.", "Repeat the list.", "What was the answer?", "Excuse me, what was that?", "Hm? What?", "Wait, what did you say?", "Could you repeat the last sentence?", "Go back, what was the first one?",
@@ -95,6 +98,8 @@ export const EXAMPLES: Record<Intent, string[]> = {
 		"Repeat please.", "What was that?", "Huh, say again?", "Could you say that again?", "One more time?", "Sorry, I missed that.",
 		"Repeat the last part.", "What did you just say?", "Can you say that one more time?", "Sorry?", "Say it again please.", "Run that by me again.",
 		"I didn't hear you.", "Repeat that.", "What were the items again?", "Could you repeat the answer?",
+		"I didn't get it.", "I didn't understand that.", "I didn't quite get that.", "I don't get what you said.", "You lost me, say it again.", "What did you tell me?",
+		"Tell me again.", "What was it you said?", "Say it once more.", "Once more, please.", "Read it to me again.", "Sorry, didn't catch it.",
 	],
 	aside: [
 		"Honey, I'm on with the computer.", "Just a sec, love.", "Not now, kids.", "Can someone get the door?", "Okay Google.", "Hey Google, play music.", "I'm coming, I'm coming.", "Wait for me in the car.", "Who ate my sandwich?", "Daddy's busy right now.", "Go to sleep, sweetheart.", "I'll call you back.", "Hello? Yes, this is him speaking.", "Hi mom, can I call you later?", "Put the dog outside please.", "Did you lock the door?", "Shh, the baby is sleeping.", "Bless you.",
@@ -103,6 +108,8 @@ export const EXAMPLES: Record<Intent, string[]> = {
 		"Hey Siri.", "Alexa, stop.", "Can you pass me the salt?", "I'll be right there!", "Who's at the door?", "Mom, I'm busy.",
 		"Yes, I'm coming!", "Just a minute, I'm talking to the computer.", "Sit, good dog.", "Did you feed the cat?", "Turn the TV down please, honey.",
 		"I was talking to my son.", "Ignore that.", "That was for my partner.",
+		"Kids, bedtime.", "Boys, go brush your teeth.", "Sweetie, dinner's getting cold.", "Honey, the food's ready.", "Babe, your phone's ringing.",
+		"Hold on, I'm on a call.", "Sorry, I'm on the phone.", "One minute, I'm on a call with someone.", "Guys, keep it down.", "Time for bed, you two.",
 	],
 	filler: [
 		"Uh, so, um.", "Hmm, wait.", "Er.", "Well, um.", "Hmm, so.", "Uh, let me see.", "Okay, um.", "Hmm, what else.", "So, uh.", "Ehh.", "Mmm, hmm.", "Let's see.", "Uh, I mean.",

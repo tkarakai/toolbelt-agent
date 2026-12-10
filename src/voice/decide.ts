@@ -28,7 +28,7 @@ export const OVERRULE: Record<Exclude<Intent, "request">, number> = {
 	thanks: 0.7,
 	closing: 0.6,
 	repeat: 0.6,
-	aside: 0.85,
+	aside: 0.65,
 	filler: 0.6,
 };
 /** Over its voice, how sure it must be that a turn pushes back to stop it: a short one, any. */

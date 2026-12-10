@@ -398,7 +398,7 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     without retraining. `decide` turns the rules' verdict, the kind and the moment (`Moment`: the
     voice talking, the agent working, a question heard, an answer to repeat, the word count) into
     what's done. The classifier is trusted only when sure, more so before it drops what the rules
-    take for a request (`OVERRULE`, aside 0.85); the stop words and silence stay the rules'. Over
+    take for a request (`OVERRULE`, aside 0.65: no request in the test turns scores above 0.31 as said to someone else); the stop words and silence stay the rules'. Over
     its voice, pushing back (stop, closing, a "no" to no question) stops it: a short turn at 0.4,
     a long one only at 0.75, else it's answered as a request (which stops it too). Yes or no to a
     question heard is an answer; "thanks" and "that's all" while it works let it go on; once
