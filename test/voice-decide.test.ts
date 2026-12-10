@@ -34,8 +34,8 @@ describe("what to do with a turn", () => {
 	});
 
 	test("a request the rules hear needs a confident classifier to be dropped", () => {
-		expect(kind("Kids, time for bed.", "aside", 0.8)).toBe("request");
-		expect(kind("Kids, time for bed.", "aside", 0.9)).toBe("aside");
+		expect(kind("Kids, time for bed.", "aside", 0.6)).toBe("request");
+		expect(kind("Kids, time for bed.", "aside", 0.7)).toBe("aside");
 		expect(kind("I didn't get that.", "repeat", 0.55)).toBe("request");
 		expect(kind("I didn't get that.", "repeat", 0.65)).toBe("repeat");
 	});

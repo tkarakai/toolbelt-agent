@@ -9,7 +9,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fitContext, isLocal, substitution, type Config } from "./config";
 import { IDLE_SUMMARY_SHARE, pruneStaleReads, reserveTokens, stable, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
-import { ALREADY_READ, CHANGING, ROLE, toolsForModel } from "./prompt";
+import { ALREADY_READ, CHANGING, NO_STEPS_LEFT, outOfSteps, ranOut, ROLE, toolsForModel } from "./prompt";
 import { McpClient, type McpTool, type McpTransport } from "./mcp";
 import { piProvider, PROVIDER } from "./models";
 
@@ -50,6 +50,10 @@ type Chat = {
 	repeats: number;
 	/** Set when the answer was stopped for repeating itself: what the person is told instead. */
 	gaveUp: string | null;
+	/** Changes ToolBelt made while answering this prompt: what the person is told if the steps run out. */
+	changes: number;
+	/** The steps ran out: the model is answering once more, without tools, to say where things stand. */
+	wrapping: boolean;
 	/** Why the answer being written was stopped: another model answered. Nothing more of it is shown. */
 	substituted: string | null;
 	/** The size of the last request, in tokens (its usage): what an idle summary is decided on. */
@@ -122,6 +126,8 @@ export class ModelApiAgent {
 		chat.read.clear();
 		chat.repeats = 0;
 		chat.gaveUp = null;
+		chat.changes = 0;
+		chat.wrapping = false;
 		try {
 			const submission = await chat.root.submit({ type: "input", content: text }, context);
 			const settled = await submission.wait(context);
@@ -138,13 +144,41 @@ export class ModelApiAgent {
 			const reason = (settled as { reason?: { reason?: string; detail?: string } | string }).reason;
 			const why = typeof reason === "string" ? reason : reason?.reason;
 			if (why === "aborted") return "cancelled";
-			if (why === "turn_limit") return "max_turn_requests";
+			if (why === "turn_limit") return await this.wrapUp(chat, report);
 			const live = await chat.harness.snapshot(LiveDoc, chat.root.id, context).catch(() => undefined);
 			const detail = live?.runFailure?.detail ?? (typeof reason === "object" ? reason?.detail : undefined);
 			throw new Error(this.explain(detail ?? why));
 		} finally {
 			chat.report = null;
 		}
+	}
+
+	/**
+	 * The answer used its last tool step without answering: the model is asked once more, its calls
+	 * refused, to say what it did and what's left and to ask whether to carry on, so the person (who
+	 * may be listening, not looking) hears where things stand and "yes" picks up from there. It gets
+	 * one round for it; when it calls a tool anyway or the request fails, the plugin says it instead.
+	 */
+	private async wrapUp(chat: Chat, report: (u: Update) => void): Promise<StopReason> {
+		chat.wrapping = true;
+		try {
+			await chat.root.configure({ maxTurns: 1 }, context);
+			const settled = await (await chat.root.submit({ type: "continue" }, context)).wait(context);
+			const page = await chat.root.entries({ order: "descending" } as never, 50, undefined, context);
+			for (const e of (page.items as unknown as Entry[]).reverse()) this.entry(chat, e);
+			if (chat.substituted) throw new Error(chat.substituted);
+			if (settled.status === "done") return "end_turn";
+			const reason = (settled as { reason?: { reason?: string } | string }).reason;
+			if ((typeof reason === "string" ? reason : reason?.reason) === "aborted") return "cancelled";
+		} catch (e) {
+			if (chat.substituted) throw e;
+			this.o.log?.(`couldn't say where things stand after the last step: ${(e as Error).message}`);
+		} finally {
+			chat.wrapping = false;
+			await chat.root.configure({ maxTurns: this.config.maxSteps }, context).catch(() => {});
+		}
+		report({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${chat.sentText ? "\n\n" : ""}${ranOut(chat.changes)}` } });
+		return "end_turn";
 	}
 
 	/**
@@ -279,7 +313,7 @@ export class ModelApiAgent {
 			throw new Error(`Couldn't reach ToolBelt: ${(e as Error).message}`);
 		}
 		const tools = await mcp.tools();
-		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, failed: new Map<string, string>(), read: new Set<string>(), repeats: 0, gaveUp: null, substituted: null, tokens: 0, compacting: false, idling: null } as unknown as Chat;
+		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, failed: new Map<string, string>(), read: new Set<string>(), repeats: 0, gaveUp: null, changes: 0, wrapping: false, substituted: null, tokens: 0, compacting: false, idling: null } as unknown as Chat;
 		// The same for every chat, so the server's prompt cache serves it to each new chat too. The
 		// time isn't here: every message says when it was sent (the plugin's `sentAt`).
 		const sections = [
@@ -294,7 +328,10 @@ export class ModelApiAgent {
 			// Requests leave out screen reads a later read of the same screen replaced.
 			hook(GenerationTask, {
 				beforeRequest: (request) => {
-					const messages = pruneStaleReads(request.messages);
+					const pruned = pruneStaleReads(request.messages);
+					// The steps ran out: this request asks where things stand (`wrapUp`). At the end, so the
+					// server's cache of the conversation still serves it.
+					const messages = chat.wrapping ? [...pruned, { role: "user" as const, content: outOfSteps(this.config.maxSteps), timestamp: Date.now() }] : pruned;
 					return messages === request.messages ? undefined : { messages };
 				},
 				// A warm-up fork's request: the conversation as it stands, for one token.
@@ -364,6 +401,11 @@ export class ModelApiAgent {
 				const toolCallId = `call-${++chat.calls}`;
 				const name = `toolbelt.${t.name}`;
 				chat.report?.({ sessionUpdate: "tool_call", toolCallId, title: name, name, kind: t.name.startsWith("read") ? "read" : "other", status: "in_progress", rawInput: input });
+				// No steps left (`wrapUp`): the model was asked to answer, not to call.
+				if (chat.wrapping) {
+					chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: "failed", content: [{ type: "content", content: { type: "text", text: NO_STEPS_LEFT } }], rawOutput: NO_STEPS_LEFT });
+					throw new Error(NO_STEPS_LEFT);
+				}
 				// The very call that just failed, again (a small model does this, three times in a row):
 				// it isn't sent, and the model is told to change it or say what's in the way.
 				const key = `${t.name} ${stable(input)}`;
@@ -394,7 +436,10 @@ export class ModelApiAgent {
 					chat.failed.set(key, r.text);
 					throw new Error(r.text);
 				}
-				if (CHANGING.has(t.name)) chat.read.clear();
+				if (CHANGING.has(t.name)) {
+					chat.read.clear();
+					chat.changes++;
+				}
 				else chat.read.add(key);
 				return { output: [{ type: "text" as const, text: r.text }] };
 			},

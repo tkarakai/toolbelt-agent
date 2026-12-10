@@ -6,7 +6,7 @@ import { autoApi, destination, ENV, extraFields, fitContext, isLocal, listModels
 import { piModel, requestDefaults, serverFetch } from "../src/model-api/models";
 import { ModelApiServer } from "../src/model-api/server";
 import { REPEATED, stable } from "../src/model-api/agent";
-import { ALREADY_READ, ROLE, toolsForModel } from "../src/model-api/prompt";
+import { ALREADY_READ, NO_STEPS_LEFT, outOfSteps, ranOut, ROLE, toolsForModel } from "../src/model-api/prompt";
 import { sweepUnusedSessions } from "../src/session";
 import { fakeMcp, fakeModelServer } from "./model-api-fakes";
 
@@ -285,6 +285,9 @@ describe("conversations", () => {
 		expect(read!.inputSchema).toEqual({ type: "object", properties: { plugin: { type: "string" } }, required: ["plugin"] });
 		expect(status).toBe(tools[1]!);
 		expect(ROLE).toContain("write nothing before a tool call");
+		// A local model read a screen once per workflow state, six reads where one would do.
+		expect(ROLE).toContain("Never read a screen once per filter value");
+		expect(ROLE).toContain("pass rows to run_action");
 	});
 
 	test("the same arguments in another order are the same call", () => {
@@ -407,6 +410,86 @@ describe("conversations", () => {
 		expect(history[0]).toEqual({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "What's due today?" } });
 		expect(history.at(-1)).toEqual({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "You have 2 tasks due today." } });
 		await expect(second.request("session/load", { sessionId: "00000000-0000-0000-0000-000000000000", cwd: "/tmp", mcpServers: MCP })).rejects.toThrow(/isn't kept/);
+	});
+});
+
+// The person asked for several things at once and the answer stopped at its last step: nothing was
+// said, and a person listening heard silence and asked "are you there?" five times.
+describe("running out of steps", () => {
+	async function session(o: Parameters<typeof fakeModelServer>[0], steps: number) {
+		const fake = fakeModelServer({ distinct: true, ...o });
+		cleanup.push(fake.stop);
+		const calls: { name: string; args: unknown }[] = [];
+		const c = client(env(fake.url, { [ENV.api]: "chat", [ENV.maxSteps]: String(steps) }), calls);
+		await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		const ask = async (text: string) => {
+			const before = c.updates().length;
+			const result = await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+			const updates = c.updates().slice(before);
+			const said = updates.filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => u.content.text).join("");
+			return { result, updates, said };
+		};
+		const requests = () => fake.seen.filter((s) => s.path === "/v1/chat/completions").map((s) => s.body);
+		return { ask, calls, requests };
+	}
+
+	test("the model says what it did and what's left, and asks whether to carry on", async () => {
+		const s = await session({ toolRounds: 99, wrapAnswer: "I read 3 of the 5 screens; 2 are left. Want me to carry on?" }, 3);
+		const { result, said } = await s.ask("Read all five screens.");
+		expect(result).toEqual({ stopReason: "end_turn" });
+		expect(said).toBe("I read 3 of the 5 screens; 2 are left. Want me to carry on?");
+		expect(s.calls).toHaveLength(3);
+		const requests = s.requests();
+		expect(requests).toHaveLength(4); // three steps, then the account
+		const last = requests.at(-1)!;
+		// Asked at the end, so the server's cache of everything before still serves it; and the tools
+		// are still offered, since taking them away would change the cached prompt.
+		expect(last.messages.at(-1)).toEqual({ role: "user", content: outOfSteps(3) });
+		expect(JSON.stringify(last.messages.slice(0, requests[2]!.messages.length))).toBe(JSON.stringify(requests[2]!.messages));
+		expect(last.tools).toEqual(requests[0]!.tools);
+		expect(last.messages[0]).toEqual(requests[0]!.messages[0]);
+	});
+
+	test("the account stays in the chat, the note asking for it doesn't, and the next message has all its steps", async () => {
+		const s = await session({ toolRounds: 99 }, 2);
+		await s.ask("Read all five screens.");
+		expect(s.calls).toHaveLength(2);
+		await s.ask("Yes, carry on.");
+		expect(s.calls).toHaveLength(4); // two more steps, not one
+		const next = s.requests()[3]!; // the second message's first request
+		const text = JSON.stringify(next.messages);
+		expect(text).toContain("2 are left. Want me to carry on?");
+		expect(text).not.toContain("can't call tools now");
+		expect(next.messages.at(-1).content).toContain("Yes, carry on.");
+	});
+
+	test("a model that calls a tool anyway isn't let through: the plugin says where things stand", async () => {
+		const s = await session({ toolRounds: 99, wrap: "tools" }, 2);
+		const { result, said, updates } = await s.ask("Read all five screens.");
+		expect(result).toEqual({ stopReason: "end_turn" });
+		expect(s.calls).toHaveLength(2); // the call after the last step never reached ToolBelt
+		const refused = updates.filter((u) => u.sessionUpdate === "tool_call_update" && u.status === "failed").map((u) => u.rawOutput);
+		expect(refused).toEqual([NO_STEPS_LEFT]);
+		expect(said).toBe(ranOut(0));
+		expect(s.requests()).toHaveLength(3); // one try at the account, not a loop
+		// And the next message has all its steps again.
+		await s.ask("Carry on.");
+		expect(s.calls).toHaveLength(4);
+	});
+
+	test("what the plugin says counts the changes made, and ends with the question", () => {
+		expect(ranOut(0)).toBe("I ran out of steps before I could finish. Want me to carry on?");
+		expect(ranOut(1)).toBe("I ran out of steps after one change, before I could finish. Want me to carry on?");
+		expect(ranOut(5)).toBe("I ran out of steps after 5 changes, before I could finish. Want me to carry on?");
+		expect(outOfSteps(10)).toContain("all 10 tool steps");
+	});
+
+	test("an answer within its steps is untouched", async () => {
+		const s = await session({ toolRounds: 2 }, 3);
+		const { said } = await s.ask("Read two screens.");
+		expect(said).toBe("You have 2 tasks due today.");
+		expect(JSON.stringify(s.requests())).not.toContain("can't call tools now");
 	});
 });
 

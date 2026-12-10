@@ -41,7 +41,9 @@ ToolBelt's own lightweight agent, built into the plugin. Open **Direct** in the 
 - **Model:** chosen from the server's list of models, or typed.
 - **Thinking:** off by default, about twice as fast on a model on this Mac.
 - **Advanced:** the API (automatic by default), max answer length, context size, tool steps per
-  answer, extra instructions, and extra request fields as JSON.
+  answer, extra instructions, and extra request fields as JSON. When an answer uses its last tool
+  step, the model gets one more turn without tools to say what it did and what's left, and asks
+  whether to carry on; "yes" picks up from there.
 - **Before you start:** what to set up on the server's side, for a model on this Mac or a hosted
   one.
 
