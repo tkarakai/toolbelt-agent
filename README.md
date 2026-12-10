@@ -58,7 +58,10 @@ is spoken as it streams. Talk over it to interrupt, **Mute** to pause the microp
 press Esc to stop. **Voice only** keeps the window small while you talk, so you watch your screens
 change instead of the chat. Speech runs on
 the Direct's model server (oMLX with Parakeet and Kokoro; see [docs/local-models.md](docs/local-models.md#voice)),
-with any agent in use. **Only answer me** records three sentences so it answers only your voice. Voice
+with any agent in use. **Only answer me** records three sentences so it answers only your voice. A
+small model on this Mac tells what you mean: "shut up" stops it, "thank you" gets a "you're
+welcome", "say that again" repeats the answer, "that's all" ends the conversation, and something
+said to someone else isn't answered. Voice
 is off by default and loads nothing until you start talking.
 
 ## What the agent can do

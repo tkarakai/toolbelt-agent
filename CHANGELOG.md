@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- The voice now understands what you mean, not only a fixed list of words. A small model running on your Mac (about half a millisecond a turn, nothing leaves the Mac) tells what kind of thing you said, and the voice acts on it only when the model is confident:
+  - "Shut up", "be quiet", "never mind" and the like stop it, as "stop" does.
+  - Calling it while it talks ("Hello? Listen!") stops it, and it says it's listening.
+  - "Thank you" once it's done gets "You're welcome."
+  - "That's all" or "bye" with nothing going on ends the conversation. While it works, "that's all I've got" lets it carry on instead of starting over.
+  - "Say that again" repeats the last answer without asking the agent again.
+  - Something said to someone else in the room isn't answered.
+
+  On turns written for testing, it now does the right thing about 95% of the time, where the word lists alone managed about 60%. No request was dropped. **Advanced → Understand what you mean** switches it off. Two new things it says can be reworded or switched off in Advanced: "I'm listening." and "You're welcome."
 - Talking over the assistant stops it more reliably. When you keep talking, it checks again every half second whether it's you, instead of deciding once after the first 1.2 seconds, while its own echo can still blur your voice. Before, it could keep talking over you for many seconds.
 - With **Only answer me**, a reply you start while the assistant is still talking is accepted at a slightly lower voice match (0.4 instead of 0.5), because its echo makes your voice harder to recognise. Other voices still score well below that.
 - Repeating the assistant's own words ("…back to To do? No, to the inbox") is no longer dropped as its echo when your voice is clearly recognised.

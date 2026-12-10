@@ -11,7 +11,8 @@
     "package": "bun scripts/package.ts",
     "release:plugin": "bun run --bun toolbelt-release plugin",
     "release:plugin:retry": "bun run --bun toolbelt-release plugin:retry",
-    "voice:models": "bun scripts/voice-models.ts"
+    "voice:models": "bun scripts/voice-models.ts",
+    "voice:intents": "bun scripts/intent-train.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.6.1",

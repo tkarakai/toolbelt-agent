@@ -377,6 +377,25 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     words are the turn's transcript when nothing more is said.
   - `text.ts`'s `heardAs`: fillers, backchannels, lone words and fragments get no answer; "stop"
     stops; check-ins ("Are you still there?", "Hello?", `isCheckIn`) are answered by the voice.
+  - `intent.ts`, `wordpiece.ts` and `decide.ts`: the turn classifier. bge-micro-v2 (a 3-layer
+    sentence model, int8, about 0.5 ms a turn on the CPU) turns the words into a vector (BERT's
+    word pieces in TypeScript, mean pooling); a softmax layer (`intent-head.json`) gives one of 11
+    kinds (`INTENTS`: request, stop, attention, affirm, deny, backchannel, thanks, closing, repeat,
+    aside, filler). The layer is trained by `scripts/intent-train.ts` (`bun run voice:intents`,
+    deterministic) from the invented examples in `scripts/intent-examples.ts`, each also bare and
+    after "um"/"okay"; the head records the examples' hash, and a test fails when they change
+    without retraining. `decide` turns the rules' verdict, the kind and the moment (`Moment`: the
+    voice talking, the agent working, a question heard, an answer to repeat, the word count) into
+    what's done. The classifier is trusted only when sure, more so before it drops what the rules
+    take for a request (`OVERRULE`, aside 0.85); the stop words and silence stay the rules'. Over
+    its voice, pushing back (stop, closing, a "no" to no question) stops it: a short turn at 0.4,
+    a long one only at 0.75, else it's answered as a request (which stops it too). Yes or no to a
+    question heard is an answer; "thanks" and "that's all" while it works let it go on; once
+    done, "thanks" gets "You're welcome." (`WELCOME`), "that's all" says goodbye and ends, and
+    "say that again" replays the last answer without asking the agent. Said to someone else: not
+    answered, with the note. `classify: false` (Advanced) leaves the rules alone. Only the stop
+    words skip the echo and voiceprint checks, so the voice's own words heard as "stop" are still
+    its echo. Each turn logs the kind, its probability and the time taken (`intent`).
   - `speaker.ts` and `fbank.ts`: the CAM++ voiceprint (Kaldi fbank in TypeScript), cosine against
     the enrolled one, threshold 0.5 (0.2 under 1.5 s of speech, a short continuation scored with
     the turn it continues; 0.4 for speech that began over the voice, `speakerOver`, since its echo
@@ -401,7 +420,8 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     same twice running; an answer that is ready sooner skips it), "I need
     your OK on the screen" once per approval wait (`WAITING`, at most every 20 s), "Still on it."
     after 15 s of quiet while it works and every 30 s after (`stillFirstMs`, `stillAgainMs`), and
-    "I'm here." for a check-in while idle (`HERE`). A check-in in the person's voice within 20 s of
+    "I'm here." for a check-in while idle (`HERE`); a check-in while it talks ("Hello? Listen!")
+    stops it, and it says it's listening (`LISTENING`). A check-in in the person's voice within 20 s of
     a turn the voice check refused answers that turn instead (`refusedRecentMs`, as **That was
     me** would). Speech that ends while the voice plays, or within 2.5 s of it (`echoMs`), and is
     mostly its own recent words in order (`echoes`: at least four words, 85% of them) is its echo,
@@ -473,11 +493,13 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   only the voices graded C+ or better, best first, each with accent, gender, grade and what stands
   out (`src/voice/voices.ts`). With `show: "voice"` (Voice only) the window stays a bar while
   talking, even while the agent works, showing its current step; Show the chat opens the panel.
-- **Packaging**: `scripts/voice-models.ts` fetches the three models from pinned sources (a Silero
-  commit, a Smart Turn revision, a sherpa-onnx release) and checks their SHA-256;
+- **Packaging**: `scripts/voice-models.ts` fetches the four models and the classifier's vocabulary
+  from pinned sources (a Silero commit, a Smart Turn revision, a sherpa-onnx release, a
+  bge-micro-v2 revision) and checks their SHA-256;
   `scripts/build.ts` copies them, onnxruntime-node's JavaScript with its darwin-arm64 binding and
-  `libonnxruntime.1.dylib`, onnxruntime-common and `licenses/` into `payload/voice` (about 48 MB of
-  the archive). `index.js` keeps `onnxruntime-node` external.
+  `libonnxruntime.1.dylib`, onnxruntime-common and `licenses/` into `payload/voice` (about 59 MB of
+  the archive, under ToolBelt's 64 MB archive limit: a bigger classifier needs that raised in the
+  host first; GTE-small scored no better in its tests and didn't fit). `index.js` keeps `onnxruntime-node` external.
 
 ## Data
 
@@ -510,7 +532,12 @@ mode through the SDK's `fakeHost`: every page renders with declared ids only, re
 declared before they show, and events return results. `test/voice-engine.test.ts` runs the voice
 engine with stand-in models (answering, fillers, barge-in with what was heard, joined turns, the
 tool acknowledgement, approval waits, the voice check and "That was me", the end after quiet);
-`test/voice-text.test.ts`, `voice-mel.test.ts` and `voice-fbank.test.ts` check the text rules and
+`test/voice-decide.test.ts` checks the turn policy with stand-in classifier results, and
+`test/voice-intent.test.ts` runs the real classifier on held-out turns (`voice-intent-eval.ts`:
+`EVAL`, and `CONFIRM`, written after the thresholds were set), each with its moment and what the
+voice should do, against the word rules alone; it requires every shape from real conversations
+right, no request the rules answered dropped, and a clear margin. `test/voice-text.test.ts`,
+`voice-wordpiece.test.ts`, `voice-mel.test.ts` and `voice-fbank.test.ts` check the text rules, the tokenizer and
 the features and models against Python references (the model checks need `bun run voice:models`).
 `scripts/verify-package.ts` runs the built archive like Toolbelt does: the first-run agents list,
 adding a custom agent and switching to it (a tiny stdio ACP agent that only opens sessions), the

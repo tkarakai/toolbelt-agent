@@ -193,7 +193,8 @@ const ANSWER = new Set(["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "no",
 const STOP = new Set(["stop", "cancel", "quiet", "shush", "enough", "nevermind", "never", "mind", "wait", "pause", "hold", "on", "please", "that's", "thats", "it", "ok", "okay"]);
 const FUNCTION_WORDS = new Set(["i", "if", "and", "but", "so", "the", "a", "an", "to", "what", "how", "can", "is", "it", "you", "my", "me", "we", "or", "of", "in", "for", "do", "does", "are", "when", "where", "which", "who", "why", "then", "because", "like"]);
 
-export type Heard = { kind: "request" | "filler" | "backchannel" | "fragment" | "stop" | "check-in" | "empty"; reason: string };
+/** What a turn is. The word rules give the first seven; the turn classifier (decide.ts) adds thanks, closing ("that's all"), repeat ("say that again") and aside (said to someone else). */
+export type Heard = { kind: "request" | "filler" | "backchannel" | "fragment" | "stop" | "check-in" | "empty" | "thanks" | "closing" | "repeat" | "aside"; reason: string };
 
 /**
  * "Are you still there?", "Still thinking?", "Hello?": the person checking whether it's working.

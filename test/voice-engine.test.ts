@@ -1,13 +1,14 @@
 // The voice engine with stand-ins for the models: loud audio is speech, the turn model says
 // "finished", speech-to-text returns the scripted words, speaking produces 0.1 s per phrase.
 import { describe, expect, test } from "bun:test";
-import { ACKS, BYE, CATCHING_UP, HERE, QUEUED, STILL, VoiceEngine, WAITING, type AnswerEvent, type EngineConfig, type EngineOut } from "../src/voice/engine";
+import { ACKS, BYE, CATCHING_UP, HERE, LISTENING, QUEUED, STILL, VoiceEngine, WAITING, WELCOME, type AnswerEvent, type EngineConfig, type EngineOut } from "../src/voice/engine";
+import type { Intent, IntentResult } from "../src/voice/intent";
 
 const RATE = 16000;
 const loud = (s: number) => new Float32Array(Math.round(s * RATE)).fill(0.5);
 const quiet = (s: number) => new Float32Array(Math.round(s * RATE));
 
-function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; stream?: (text: string, signal: AbortSignal) => AsyncIterable<AnswerEvent>; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void>; transcripts?: string[]; speakSeconds?: number; embed?: (audio: Float32Array) => Float32Array }) {
+function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; stream?: (text: string, signal: AbortSignal) => AsyncIterable<AnswerEvent>; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void>; transcripts?: string[]; speakSeconds?: number; embed?: (audio: Float32Array) => Float32Array; intent?: (text: string) => [Intent, number] }) {
 	const spoken: string[] = [];
 	const out: EngineOut[] = [];
 	const asked: { text: string; continues: boolean }[] = [];
@@ -41,6 +42,7 @@ function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; 
 		...(o.embed ? { speaker: { encoder: { embed: async (a: Float32Array) => ({ vector: o.embed!(a), ms: 1 }) }, voiceprint: null } } : {}),
 		...(o.voiceprint ? { speaker: { encoder: { embed: async () => ({ vector: o.voiceprint!.map((x) => x * (o.score?.() ?? 1)), ms: 1 }) }, voiceprint: o.voiceprint } } : {}),
 		names: { ontrack: "OnTrack" },
+		...(o.intent ? { intent: { classify: async (t: string) => { const [label, p] = o.intent!(t); return { label, p, probs: {} as IntentResult["probs"], ms: 1 }; } } } : {}),
 		now: () => clock,
 	});
 	const feed = async (audio: Float32Array) => {
@@ -701,6 +703,126 @@ describe("what the voice log learns of a turn", () => {
 		await settle();
 		const turn = h.out.find((m) => m.type === "turn") as Extract<EngineOut, { type: "turn" }>;
 		expect(turn.summary.longestQuietMs).toBeGreaterThanOrEqual(300);
+		h.engine.close();
+	});
+});
+
+// The turn classifier's kinds in the engine, with a stand-in for the model.
+describe("telling what a turn means", () => {
+	const kinds: Record<string, [Intent, number]> = {
+		"Shut up.": ["stop", 0.7], "Hello? Hello?": ["attention", 0.8], "Thank you.": ["thanks", 0.9], "That's everything.": ["closing", 0.6],
+		"Say that again.": ["repeat", 0.9], "That's all, bye.": ["closing", 0.9], "stop the timer from the screen": ["stop", 0.9], "Honey, the door.": ["aside", 0.95],
+	};
+	const intent = (t: string): [Intent, number] => kinds[t] ?? ["request", 0.9];
+
+	test("“shut up” over its voice stops it, as “stop” does, and isn't answered", async () => {
+		const h = harness({ said: ["What's overdue in Houses?", "Shut up."], intent });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.engine.played("t1.1", "played");
+		h.advance(2500);
+		await h.feed(concat(loud(0.7), quiet(0.6)));
+		expect(types(h.out)).toContain("flush");
+		expect(h.asked).toHaveLength(1);
+		expect(h.out.find((m) => m.type === "turn" && m.summary.id === 2)).toMatchObject({ summary: { heard: "stop", intent: { label: "stop", p: 0.7 } } });
+		h.engine.close();
+
+		const rules = harness({ said: ["What's overdue in Houses?", "Shut up."], intent, config: { classify: false } });
+		await rules.feed(concat(loud(1), quiet(0.5)));
+		rules.engine.played("t1.1", "played");
+		rules.advance(2500);
+		await rules.feed(concat(loud(0.7), quiet(0.6)));
+		expect(rules.asked.map((a) => a.text)).toEqual(["What's overdue in Houses?", "Shut up."]); // what happened before: a new question
+		rules.engine.close();
+	});
+
+	test("calling it while it talks stops it, and it says it's listening", async () => {
+		const h = harness({ said: ["What's overdue in Houses?", "Hello? Hello?"], intent });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.engine.played("t1.1", "played");
+		h.advance(2500);
+		await h.feed(concat(loud(0.8), quiet(0.6)));
+		expect(h.out.find((m) => m.type === "cut")).toMatchObject({ turn: 1 });
+		expect(LISTENING).toContain(h.spoken.at(-1)!);
+		expect(h.asked).toHaveLength(1);
+		h.engine.close();
+	});
+
+	test("thanks once it's done: “you're welcome”, and the agent isn't asked", async () => {
+		const h = harness({ said: ["What's overdue in Houses?", "Thank you."], intent });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		for (const c of clips(h.out)) h.engine.played(c, "played");
+		h.advance(3000);
+		await h.feed(concat(loud(0.8), quiet(0.6)));
+		expect(WELCOME).toContain(h.spoken.at(-1)!);
+		expect(h.asked).toHaveLength(1);
+		h.engine.close();
+	});
+
+	test("“that's everything” while it works lets the work go on", async () => {
+		let release!: () => void;
+		const gate = new Promise<void>((r) => (release = r));
+		const h = harness({
+			said: ["Clear the list and add sandpaper and glue.", "That's everything."],
+			intent,
+			stream: async function* () {
+				yield { kind: "tool" };
+				await gate;
+				yield { kind: "text", text: "Done." };
+			},
+		});
+		await h.feed(concat(loud(1.5), quiet(0.5)));
+		h.advance(3000);
+		await h.feed(concat(loud(0.8), quiet(0.6)));
+		expect(types(h.out)).not.toContain("cut");
+		expect(h.spoken.some((t) => QUEUED.includes(t))).toBe(false);
+		release();
+		await settle();
+		expect(h.asked).toHaveLength(1);
+		expect(h.spoken.at(-1)).toBe("Done.");
+		h.engine.close();
+	});
+
+	test("“say that again” says the last answer again without asking the agent", async () => {
+		const h = harness({ said: ["What's overdue in Houses?", "Say that again."], intent });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		for (const c of clips(h.out)) h.engine.played(c, "played");
+		h.advance(3000);
+		await h.feed(concat(loud(0.8), quiet(0.6)));
+		expect(h.asked).toHaveLength(1);
+		expect(h.spoken.slice(-2)).toEqual(["Three tasks are overdue.", "The oldest is the roofer."]);
+		expect(h.out.find((m) => m.type === "turn" && m.summary.heard === "repeat")).toBeTruthy();
+		h.engine.close();
+	});
+
+	test("“that's all” with nothing going on says goodbye and ends", async () => {
+		const h = harness({ said: ["What's overdue in Houses?", "That's all, bye."], intent });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		for (const c of clips(h.out)) h.engine.played(c, "played");
+		h.advance(3000);
+		await h.feed(concat(loud(0.8), quiet(0.6)));
+		expect(h.spoken.at(-1)).toBe(BYE);
+		h.engine.played(clips(h.out).at(-1)!, "played");
+		expect(h.out.filter((m) => m.type === "end")).toEqual([{ type: "end", reason: "quiet" }]);
+		h.engine.close();
+	});
+
+	test("said to someone else: not answered, with a note", async () => {
+		const h = harness({ said: ["Honey, the door."], intent });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		expect(h.asked).toEqual([]);
+		expect(h.out.find((m) => m.type === "ignored")).toMatchObject({ reason: "noise", text: "Honey, the door." });
+		h.engine.close();
+	});
+
+	test("its own words coming back are its echo even when the classifier hears “stop” in them", async () => {
+		const answer = () => [{ kind: "text", text: "You can stop the timer from the screen. It's on the left." } as AnswerEvent];
+		const h = harness({ said: [], transcripts: ["How do I stop the timer?", "stop the timer from the screen"], answer, intent });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.engine.played("t1.1", "played");
+		h.advance(2500);
+		await h.feed(concat(loud(0.6), quiet(0.6)));
+		expect(types(h.out)).not.toContain("flush");
+		expect(h.out.find((m) => m.type === "turn" && m.summary.id === 2)).toMatchObject({ summary: { heard: "echo" } });
 		h.engine.close();
 	});
 });
