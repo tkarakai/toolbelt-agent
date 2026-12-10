@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.10.0 — 2026-12-10
 - When the Direct agent runs out of tool steps in the middle of a request, it no longer just stops. It says what it did and what's left, and asks whether to carry on, so a voice conversation doesn't go silent. Say "yes" and it picks up from there with all its steps again. If the model can't say it, ToolBelt says how many changes were made and asks the same question.
 - The Direct agent uses ToolBelt's tools more economically: one read with several filter values instead of one per value, one action over several rows, independent calls made together, and a new item created at once instead of after looking around first. On ToolBelt's own test conversations with a local model it made about 15% fewer calls and a third fewer refused ones.
 - The voice understands replies to "Want me to carry on?": "yep, do the rest", "keep going" or "no, that's enough". Before, "yep, do the rest" could be taken as goodbye and end the conversation.
