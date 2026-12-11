@@ -69,6 +69,8 @@ export type TalkOptions = {
 	log?: (line: string) => void;
 	/** The voice log (src/voicelog.ts): what was heard, decided and said, and the timings. */
 	record?: (event: VoiceLogEvent) => void;
+	/** Keeps the microphone's audio of a conversation (src/voicelog.ts's VoiceAudio), when the person switched that on. */
+	audio?: { open(session: string): void; write(pcm: Int16Array): void; close(): void; readonly file: string | null };
 	/**
 	 * Gets the answering model ready as a conversation starts (a local model loads on its first
 	 * request, half a minute for a large one): resolves with how long it took, or null when there's
@@ -210,6 +212,10 @@ export class Talk {
 		this.live?.engine?.close();
 		const live: Live = { session: start.session, engine: null, pending: [], failed: false, turns: 0, mic: { last: 0, chunks: 0, late: 0, maxGapMs: 0 }, clips: new PlaybackClock() };
 		this.live = live;
+		// From the first chunk, so the recording and the log's `audioMs` cover what arrives while the models load.
+		const kept = this.o.settings();
+		if (engineConfig(kept.tuned, kept.phrases).recordAudio) this.o.audio?.open(live.session);
+		else this.o.audio?.close();
 		this.view = { state: "listening" };
 		this.o.started?.();
 		this.o.changed();
@@ -224,7 +230,7 @@ export class Talk {
 			const voice = s.voice || l.speech.pickVoice(await l.speech.voices(server, tts));
 			const voiceprint = s.onlyMe ? l.speaker.loadVoiceprint(this.o.dir) : null;
 			if (this.live !== live) return;
-			this.o.record?.({ e: "start", session: live.session, stt, tts, voice, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: s.idle, tuned: s.tuned, config: engineConfig(s.tuned, s.phrases) });
+			this.o.record?.({ e: "start", session: live.session, ...(this.o.audio?.file ? { audio: this.o.audio.file } : {}), stt, tts, voice, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: s.idle, tuned: s.tuned, config: engineConfig(s.tuned, s.phrases) });
 			// The models answer their first request slowly (the server loads them): ask now, while the
 			// person is still saying their first sentence.
 			const warmed = (what: string) => (r: { ms: number } | null) => r && this.o.record?.({ e: "warm", session: live.session, what, ms: Math.round(r.ms) });
@@ -283,6 +289,7 @@ export class Talk {
 		}
 		m.last = now;
 		m.chunks++;
+		this.o.audio?.write(pcm);
 		if (live.engine) live.engine.push(pcm);
 		else if (live.pending.length < 300) live.pending.push(pcm); // about 18 s while the models load
 	}
@@ -296,6 +303,7 @@ export class Talk {
 		if (this.live?.session !== session) return;
 		this.o.log?.(`voice: session ended (${reason})`);
 		this.o.record?.({ e: "end", session, reason, turns: this.live.turns });
+		this.o.audio?.close();
 		this.live.engine?.close();
 		this.live = null;
 		this.view = {};

@@ -421,8 +421,10 @@ microphone and the speaker on each screen; the plugin owns the conversation.
       the turn at once (`endReason: "judge"`). An answer that arrives after the person spoke
       again is dropped; without an answer the turn ends after `judgeWaitMs` of
       silence. Smart Turn and the word rules (`waitAfterPause`) aren't consulted.
-    - `heardFrom` maps the decision (the model's first choice, however sure) to the engine's
-      outcomes. While the controller is on, the word rules (`heardAs`) and the turn classifier
+    - `heardFrom` maps the decision to the engine's outcomes. A choice that would leave the
+      words unanswered (stop, ignore, hold, repeat, thanks, bye, checkin) needs `SURE` (0.75);
+      below it the agent gets the words (the turn's `why` says so). In real conversations a wrong
+      "thanks" or "goodbye" came with 0.26–0.72 nearly every time. While the controller is on, the word rules (`heardAs`) and the turn classifier
       aren't run: a turn it didn't judge goes to the agent as a request. What stays are the checks
       of who is speaking (echo, voiceprint, a few words over the voice's first moments) and the
       timing that joins speech carried on right after a turn's end. Its "stop" is checked for
@@ -476,7 +478,9 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     phone's echo cancelling hasn't settled) talking over it doesn't stop it by length, only once
     heard, and up to `firstPhraseWords` (three) words that aren't "stop" get no answer, with the "Not answered" note
     (not over the goodbye). After the quiet spell it says "I'll stop listening for now." (`BYE`) and ends once
-    that has played; talking meanwhile keeps it going. Muting (`voice.mute`) drops a turn being
+    that has played; the person talking meanwhile keeps it going. Speech that starts over the
+    goodbye doesn't by itself: the end is held (`byeDue`) until that turn is heard, and stands
+    when it was the goodbye's own echo, another voice or nothing. Muting (`voice.mute`) drops a turn being
     heard and stops the quiet spell counting until unmuted.
   - `tuning.ts`: the table behind **Advanced** in the voice settings: every timing and spoken extra
     of the engine (filler delay and count, reminders, turn-taking waits, barge-in length, the echo
@@ -508,7 +512,7 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   line per event, kept 14 days (pruned when the plugin first writes in a run; a file over 20 MB
   loses its older half). It is for reconstructing a conversation afterwards: what was heard, what
   was decided and why. It holds the person's words and what the voice said, stays on this
-  computer and is never sent anywhere; it holds no audio. When a decision is added to the voice,
+  computer and is never sent anywhere. The audio is kept apart, and only when asked (below). When a decision is added to the voice,
   its inputs and outcome go to this log (the engine's `trace`). The events:
   - `start` (the models, the changed settings as `tuned`, the whole engine `config`), `warm`
     (what, ms), `controller` (the decision model picked), `state` (each change of what the strip
@@ -529,11 +533,17 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     turn, how many arrived more than 250 ms late and the longest gap.
   - `asked` (the text sent to the agent, and the turn it continues), `joins` (by the controller
     or by timing), `queued` (said while the agent acts), `ignored` (the words and the reason),
-    `bye` (saying it, or cancelled because something was heard).
+    `bye` (saying it, held while something is heard, cancelled because the person spoke, ended).
   - `say` (each phrase the voice speaks: clip, text, `local` for its own phrases), `played` (a
     clip's length and `lateMs`, the delay of the network and the device's buffer), `cut` (what
     was heard of an answer that was stopped), `step` (during an answer: a tool call and its
     plugin, an approval wait, catching up).
+  - **Recordings** (`VoiceAudio`, `recordAudio` in Advanced, off by default): the microphone's
+    audio as the plugin received it, one 16 kHz mono WAV per conversation in `voice/audio/` (mode
+    600), kept 14 days and at most 2 GB (the oldest go first). The `start` line names the file,
+    and every line of that conversation carries `audioMs`: how much audio had arrived when it was
+    written, so a moment can be listened to or the conversation fed to the engine again.
+    Enrollment audio is never kept.
 - **Enrollment** uses the `enroll` composer (`voice.only`) on the "Only answer me" page: three
   sentences of at least 1.5 s each (`ENROLL_SENTENCES`), then the centroid is saved as
   `voice/voiceprint.json` (mode 600) and `onlyMe` is turned on.
@@ -567,7 +577,7 @@ tried again next start. The first version's file loads as one active agent (a cu
 `custom:1`). Unknown agents, malformed ids and results for missing agents are dropped.
 `threads/` holds saved chats (above); `workspace/` is the agents' working folder; `model-api/`
 holds the Direct agent's chats; `voice/voiceprint.json` the voiceprint (512 numbers, no audio);
-`voice/log.jsonl` the voice log (the last 14 days of spoken conversations: words, decisions and timings; no audio).
+`voice/log.jsonl` the voice log (the last 14 days of spoken conversations: words, decisions and timings) and, when switched on, `voice/audio/` (their microphone audio).
 `modelApi.keepLoaded` (`"on"` or `""`) and `voice` (`on`, `stt`, `tts`, `voice`, `longWait`, `idle`,
 `onlyMe`) were added within schema 1; older versions ignore them. Keychain items (Toolbelt's, per plugin): `model-api/key` and
 `agents/<id>/env/<NAME>`; removing the plugin with its data deletes them.

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { PlaybackClock, VoiceLog } from "../src/voicelog";
+import { dirname, join } from "node:path";
+import { PlaybackClock, VoiceAudio, VoiceLog } from "../src/voicelog";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -98,5 +98,49 @@ describe("the playback clock", () => {
 		now = 2100;
 		expect(c.done("t2.1", "played")).toEqual({ seconds: 1, lateMs: 100 });
 		expect(c.done("nope", "played")).toBeNull();
+	});
+});
+
+describe("the conversation recordings", () => {
+	const folder = () => join(dirname(file()), "audio");
+
+	test("one WAV per conversation, with its length in the header once it ends", () => {
+		const d = folder();
+		const a = new VoiceAudio(d, { now: () => Date.UTC(2026, 0, 2, 3, 4, 5) });
+		expect(a.ms).toBeNull();
+		a.write(new Int16Array(160)); // nothing is open: dropped
+		a.open("v1");
+		expect(a.file).toBe("2026-01-02T03-04-05-000Z-v1.wav");
+		a.write(new Int16Array(16000).fill(7));
+		a.write(new Int16Array(8000).fill(-7));
+		expect(a.ms).toBe(1500);
+		const f = join(d, a.file!);
+		a.close();
+		expect(a.ms).toBeNull();
+		const b = readFileSync(f);
+		expect(b.length).toBe(44 + 24000 * 2);
+		expect(b.toString("ascii", 0, 4)).toBe("RIFF");
+		expect(b.readUInt32LE(24)).toBe(16000);
+		expect(b.readUInt32LE(40)).toBe(48000);
+		expect(b.readInt16LE(44)).toBe(7);
+		expect(b.readInt16LE(44 + 16000 * 2)).toBe(-7);
+		expect(statSync(f).mode & 0o777).toBe(0o600);
+	});
+
+	test("old recordings go, and the oldest when there is too much", () => {
+		const d = folder();
+		let now = 100 * DAY;
+		const a = new VoiceAudio(d, { now: () => now, days: 14, bytes: 100_000 });
+		for (const [name, age] of [["old", 20], ["mid", 3], ["new", 1]] as const) {
+			a.open(name);
+			a.write(new Int16Array(30_000));
+			const f = join(d, a.file!);
+			a.close();
+			utimesSync(f, (now - age * DAY) / 1000, (now - age * DAY) / 1000);
+		}
+		a.open("next");
+		const left = readdirSync(d).map((f) => f.replace(/^.*Z-/, ""));
+		expect(left.sort()).toEqual(["new.wav", "next.wav"]); // "old" by age, "mid" by size
+		a.close();
 	});
 });

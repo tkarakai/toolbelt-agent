@@ -1,7 +1,9 @@
 # Changelog
 
 ## Unreleased
-- The voice log now records enough to work out afterwards why a spoken conversation went wrong: the words of everything it heard (answered or not), each pause and what was decided at it, every check before it stops talking with its scores, what the conversation controller was shown and chose, and what the voice said. The log stays on your computer (in the plugin's data, readable only by you, kept 14 days) and is never sent anywhere. It still holds no audio.
+- The voice log now records enough to work out afterwards why a spoken conversation went wrong: the words of everything it heard (answered or not), each pause and what was decided at it, every check before it stops talking with its scores, what the conversation controller was shown and chose, and what the voice said. The log stays on your computer (in the plugin's data, readable only by you, kept 14 days) and is never sent anywhere. Audio is only kept if you switch on "Keep recordings for troubleshooting" in the voice's Advanced settings: then each conversation's microphone audio is saved next to the log, for 14 days, about 2 MB a minute.
+- With "Understand the conversation" on, the voice no longer drops what you said when it only guesses it was thanks, goodbye, "stop" or not meant for it: unless it is sure, the agent gets your words.
+- Saying goodbye now ends the conversation even when the microphone picks up the voice's own goodbye. Before, hearing itself made it carry on listening.
 
 ## 0.11.0 — 2026-12-11
 - Experimental: the voice can judge each pause by the conversation instead of by how finished you sound. Switch on "Understand the conversation" in the voice's Advanced settings; it needs the d3-mini decision model on your model server (oMLX). "Add a task" then waits for the rest instead of being answered, more detail said while it works joins your request, and "hang on" or "gimme a moment" makes it stop and listen. While it's on, the model alone decides what your words mean: the built-in word lists and the turn classifier aren't used. Without the model on your server, the voice behaves as before.

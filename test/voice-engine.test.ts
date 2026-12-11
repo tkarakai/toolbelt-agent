@@ -421,6 +421,21 @@ describe("the voice engine", () => {
 		h.engine.close();
 	});
 
+	test("its own goodbye, heard by the microphone, doesn't keep the conversation going", async () => {
+		const h = harness({ said: ["I'll stop listening for now."], config: { idleCloseMs: 50 } });
+		h.advance(100);
+		await new Promise((r) => setTimeout(r, 1100));
+		expect(h.spoken).toEqual([BYE]);
+		await h.feed(loud(1)); // the goodbye coming back, still being heard as it finishes
+		h.engine.played(clips(h.out)[0]!, "played");
+		await settle();
+		expect(h.out.some((m) => m.type === "end")).toBe(false); // not known yet whose words
+		await h.feed(quiet(2));
+		expect(h.asked).toEqual([]);
+		expect(h.out.some((m) => m.type === "end")).toBe(true);
+		h.engine.close();
+	});
+
 	test("talking during the goodbye keeps the conversation going", async () => {
 		const h = harness({ said: ["What's overdue?"], config: { idleCloseMs: 50 } });
 		h.advance(100);
@@ -927,7 +942,7 @@ describe("the conversation controller", () => {
 	});
 
 	test("talk that isn't for it gets no answer", async () => {
-		const h = harness({ said: ["Honey, can you grab the door?"], config: on, controller: () => ["ignore", 0.7] });
+		const h = harness({ said: ["Honey, can you grab the door?"], config: on, controller: () => ["ignore", 0.8] });
 		await h.feed(concat(loud(1.5), quiet(0.6)));
 		expect(h.asked).toEqual([]);
 		expect(h.out.find((m) => m.type === "ignored")).toMatchObject({ reason: "noise" });
@@ -970,6 +985,16 @@ describe("the conversation controller", () => {
 		expect(turns(h.out)[0]).not.toHaveProperty("controller");
 		expect(turns(h.out)[0]).toMatchObject({ heard: "request", endReason: "wait" });
 		h.engine.close();
+	});
+
+	test("when it isn't sure the words are thanks, goodbye, stop or not for it, the agent gets them", async () => {
+		for (const label of ["thanks", "bye", "stop", "ignore"] as const) {
+			const h = harness({ said: ["Okay so what I wanted to say is this."], config: on, controller: () => [label, 0.6] });
+			await h.feed(concat(loud(1.5), quiet(0.6)));
+			expect(h.asked).toEqual([{ text: "Okay so what I wanted to say is this.", continues: false }]);
+			expect(turns(h.out)[0]!.why).toContain("not sure enough");
+			h.engine.close();
+		}
 	});
 
 	test("it's off unless switched on", async () => {

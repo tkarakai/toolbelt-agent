@@ -46,6 +46,8 @@ export type EngineConfig = {
 	 * rules stand.
 	 */
 	controller: boolean;
+	/** Keep the microphone's audio of each conversation next to the voice log. Not the engine's doing: whoever feeds it audio writes it (talk.ts). */
+	recordAudio: boolean;
 	/** The wait when Smart Turn hesitates but the words are a whole sentence. */
 	shortWaitMs: number;
 	/**
@@ -106,6 +108,7 @@ export const ENGINE_DEFAULTS: EngineConfig = {
 	maxSilenceMs: 2500,
 	longWaitMs: 4500,
 	controller: false,
+	recordAudio: false,
 	shortWaitMs: 600,
 	ack: true,
 	ackAfterMs: 700,
@@ -295,6 +298,8 @@ export class VoiceEngine {
 	private over = false;
 	/** The speech being heard began over the goodbye. */
 	private overBye = false;
+	/** The goodbye finished while something was being heard: the end waits for what that turns out to be. */
+	private byeDue = false;
 	/** When the voice last went from quiet to playing. */
 	private playingSince = -Infinity;
 	/** The voice's own sound: its first seconds of speech, then their voiceprint. */
@@ -317,6 +322,8 @@ export class VoiceEngine {
 	private said: { text: string; at: number }[] = [];
 	/** Saying goodbye before ending after quiet: it ends once this clip has played. */
 	private byeClip: string | null = null;
+	/** Turns that began over the goodbye and aren't known yet to be the person or not. */
+	private hearingOverBye = 0;
 	/** A request made while the agent was acting: asked once it's done. */
 	private queued: { id: number; text: string; audio: Float32Array; endClock: number; base: Omit<TurnSummary, "id" | "heard" | "firstPhraseMs" | "firstAudioMs" | "interrupted">; speaker: { score: number; threshold: number } | null } | null = null;
 	private local: { n: number; abort: AbortController | null } = { n: 0, abort: null };
@@ -426,7 +433,12 @@ export class VoiceEngine {
 		this.lastPlayedAt = this.now();
 		if (clip === this.byeClip) {
 			this.byeClip = null;
-			if (!this.closed) this.d.out({ type: "end", reason: "quiet" });
+			// Something is being heard over the goodbye: if it's the person, the conversation goes on;
+			// if it's the goodbye itself coming back through the microphone, it ends then (byeHeard).
+			if (this.detector.active || this.hearingOverBye > 0) {
+				this.byeDue = true;
+				this.trace("bye", { step: "held: something is being heard" });
+			} else this.endQuiet();
 			return;
 		}
 		this.touch();
@@ -528,8 +540,23 @@ export class VoiceEngine {
 		clearInterval(this.idleTimer);
 	}
 
+	private endQuiet() {
+		this.byeDue = false;
+		if (this.closed) return;
+		this.trace("bye", { step: "ended" });
+		this.d.out({ type: "end", reason: "quiet" });
+	}
+
+	/** What was heard over the goodbye wasn't the person (its echo, another voice, nothing): the end stands. */
+	private byeHeard() {
+		this.hearingOverBye = Math.max(0, this.hearingOverBye - 1);
+		if (this.byeDue && !this.detector.active && !this.hearingOverBye) this.endQuiet();
+	}
+
 	private touch() {
-		if (this.byeClip) this.trace("bye", { step: "cancelled" });
+		if (this.byeClip || this.byeDue) this.trace("bye", { step: "cancelled" });
+		this.byeDue = false;
+		this.hearingOverBye = 0;
 		this.byeClip = null;
 		this.lastActivity = this.now();
 	}
@@ -597,8 +624,13 @@ export class VoiceEngine {
 		if (this.closed) return;
 		for (const e of await this.detector.push(chunk)) {
 			if (e.kind === "speech-start") {
-				this.overBye = this.byeClip !== null;
-				this.touch();
+				// Speech over the goodbye may be the goodbye itself, heard by the microphone: it doesn't
+				// keep the conversation going until it's known to be the person (respond).
+				this.overBye = this.byeClip !== null || this.byeDue;
+				if (this.overBye) {
+					this.hearingOverBye++;
+					this.lastActivity = this.now();
+				} else this.touch();
 				this.speechStartAt = this.now();
 				this.over = this.outstanding.size > 0 || this.speechStartAt - this.lastPlayedAt <= this.config.overMs;
 				this.trace("speech", { step: "start", over: this.over, overBye: this.overBye, busy: this.busy, playing: this.outstanding.size, sincePlayedMs: Math.round(this.speechStartAt - this.lastPlayedAt) });
@@ -616,6 +648,7 @@ export class VoiceEngine {
 				if (carriesOn && (!me || me.score >= me.threshold * 0.8)) this.interrupt("resumed");
 			} else if (e.kind === "speech-cancel") {
 				this.trace("speech", { step: "cancelled" });
+				if (this.overBye) this.byeHeard();
 				this.tentative = null;
 			} else if (e.kind === "pause") {
 				if (e.words?.text) this.words = e.words.text;
@@ -731,8 +764,9 @@ export class VoiceEngine {
 		let heard: Heard | { kind: "not-me"; reason: string } = decide(rules, intent, { speaking: over || this.outstanding.size > 0, busy: !!this.current && !this.current.done, asked, canRepeat: !!this.lastAnswer, words: normalizeWords(text).length });
 		const judged = model && text ? t.judged : undefined;
 		const by = judged ? heardFrom(judged, { canRepeat: !!this.lastAnswer, speaking: over || this.outstanding.size > 0 }) : null;
+		const unsure = !!by?.unsure;
 		if (judged) base.controller = { label: judged.label, p: Math.round(judged.p * 100) / 100, ms: Math.round(judged.ms), probabilities: judged.probabilities };
-		if (by) heard = { kind: by.kind, reason: `controller: ${judged!.label}` };
+		if (by) heard = { kind: by.kind, reason: unsure ? `controller: ${judged!.label} ${judged!.p.toFixed(2)}, not sure enough: the agent gets the words` : `controller: ${judged!.label}` };
 		else if (model && text) heard = { kind: "request", reason: "the controller didn't answer" };
 		// Only the stop words themselves skip the echo and voice checks: what the classifier takes for
 		// "stop" could be the voice's own words coming back. The controller's "stop" is checked for
@@ -753,6 +787,7 @@ export class VoiceEngine {
 		if (wordsEcho && !echoBy) base.echoOverruled = true;
 		if (echoBy) {
 			this.d.out({ type: "turn", summary: { id, ...base, heard: "echo", echoBy, why: echoBy === "words" ? "its words match what the voice said" : "sounds like the voice itself", ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
+			if (t.overBye) this.byeHeard();
 			this.show();
 			return;
 		}
@@ -812,7 +847,9 @@ export class VoiceEngine {
 				while (this.refused.size > 5) this.refused.delete(this.refused.keys().next().value!);
 			}
 			if (heard.kind !== "empty" && heard.kind !== "stop") this.d.out({ type: "ignored", turn: id, reason: heard.kind === "not-me" ? "not-me" : "noise", text });
-			this.touch();
+			// Another voice or nothing over the goodbye doesn't keep the conversation going.
+			if (t.overBye && (heard.kind === "not-me" || heard.kind === "empty")) this.byeHeard();
+			else this.touch();
 			this.show();
 			return;
 		}
