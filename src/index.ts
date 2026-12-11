@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { agentCommand, dataDir, definePlugin, payload, PERSON, type Context, type PluginDefinition } from "@toolbelt/sdk";
 import { AGENTS, modelApiCommand, searchPath, which } from "./agents";
 import { connection, resolveConnection, type Draft } from "./connections";
-import { VoiceLog } from "./voicelog";
+import { VoiceAudio, VoiceLog } from "./voicelog";
 import { ModelKeeper, NOTIFY_AFTER, type KeepState } from "./keeper";
 import { isLocal, listModels, pingModel, preset, readConfig, type Api, type Config } from "./model-api/config";
 import { AgentSession, PREPARED_AGENT, sweepUnusedSessions, type SessionOptions } from "./session";
@@ -212,8 +212,10 @@ function voicePayload() {
 	return join(import.meta.dir, "..", "payload", "voice");
 }
 
-/** What happened in spoken conversations, for looking into them afterwards (no words). */
+/** What happened in spoken conversations, for looking into them afterwards: words, decisions and timings, kept on this computer. */
 const voiceLog = new VoiceLog(join(data, "voice", "log.jsonl"));
+/** The microphone's audio of those conversations, when the person switched that on. Each log line says how much had arrived (`audioMs`). */
+const voiceAudio = new VoiceAudio(join(data, "voice", "audio"));
 
 /** Talking to the agent (capability `ui.voice`). */
 const talk = new Talk({
@@ -235,7 +237,8 @@ const talk = new Talk({
 	idle: () => scheduleIdle(2000),
 	saveVoice: (voice) => save({ ...settings, voice }),
 	log: (line) => console.error(`[agent] ${line}`),
-	record: (event) => voiceLog.write(event),
+	record: (event) => voiceLog.write(voiceAudio.ms === null ? event : { ...event, audioMs: voiceAudio.ms }),
+	audio: voiceAudio,
 	// Direct's model on this Mac loads on its first request: ask as the conversation starts.
 	warm: async () => {
 		const c = localModel();

@@ -99,18 +99,25 @@ export async function decisionModel(s: SpeechServer): Promise<string | null> {
 }
 
 /**
- * What the engine does with a decision: the model's first choice, however sure it is (the voice
- * log keeps the probability). `joins`: the words go with the request in progress. `hold`: the
- * voice stops talking and listens. A turn that ended while the model still said "wait" (a long
- * silence) goes to the agent, which asks for what's missing.
+ * Below this, a decision that would leave the person's words unanswered (stop, ignore, hold,
+ * repeat, thanks, bye, checkin) isn't gone by: the agent gets the words. A wrong "thanks" or
+ * "goodbye" drops what the person said, and in real conversations the model was this unsure
+ * (0.26–0.72) nearly every time it did that; the agent can tell thanks from a request.
  */
-export function heardFrom(d: Decision, c: { canRepeat: boolean; speaking: boolean }): { kind: "request" | "stop" | "backchannel" | "repeat" | "thanks" | "closing" | "check-in"; joins?: true; hold?: true } {
+export const SURE = 0.75;
+
+type Outcome = { kind: "request" | "stop" | "backchannel" | "repeat" | "thanks" | "closing" | "check-in"; joins?: true; hold?: true; /** Not sure enough of something else: sent to the agent. */ unsure?: true };
+
+/**
+ * What the engine does with a decision. `joins`: the words go with the request in progress.
+ * `hold`: the voice stops talking and listens. A turn that ended while the model still said
+ * "wait" (a long silence) goes to the agent, which asks for what's missing.
+ */
+export function heardFrom(d: Decision, c: { canRepeat: boolean; speaking: boolean }): Outcome {
+	if (d.label === "act" || d.label === "wait") return { kind: "request" };
+	if (d.label === "amend") return { kind: "request", joins: true };
+	if (d.p < SURE) return { kind: "request", unsure: true };
 	switch (d.label) {
-		case "act":
-		case "wait":
-			return { kind: "request" };
-		case "amend":
-			return { kind: "request", joins: true };
 		case "hold":
 			return c.speaking ? { kind: "check-in", hold: true } : { kind: "backchannel", hold: true };
 		case "stop":

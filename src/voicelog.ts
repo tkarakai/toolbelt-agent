@@ -1,14 +1,15 @@
-// The voice log: one JSON line per event of a spoken conversation (its start and end, each turn's
-// timings and outcome, each clip's playback delay, problems), kept in the plugin's data for two
-// weeks. It's for finding out afterwards why a conversation went wrong (its own echo answered, a
-// slow first word, a network that delays audio). Never the words or the audio: what was said is in
-// the saved chat.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+// The voice log: one JSON line per event of a spoken conversation, kept in the plugin's data for
+// two weeks. It's for reconstructing afterwards what happened and why: everything heard (answered
+// or not) with its words, every pause and what was decided at it, every check before stopping the
+// voice with its scores, everything the voice said, each clip's playback delay, problems. It holds
+// the person's words, so it stays on this computer (mode 600) and is never sent anywhere. The
+// audio is kept apart, and only when the person switched that on (VoiceAudio).
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 export const VOICE_LOG_DAYS = 14;
 /** Past this size the oldest half goes, whatever its age. */
-export const VOICE_LOG_BYTES = 2_000_000;
+export const VOICE_LOG_BYTES = 20_000_000;
 
 export type VoiceLogEvent = { e: string } & Record<string, unknown>;
 
@@ -49,6 +50,111 @@ export class VoiceLog {
 		const tmp = `${this.file}.tmp`;
 		writeFileSync(tmp, kept.length ? kept.join("\n") + "\n" : "", { mode: 0o600 });
 		renameSync(tmp, this.file);
+	}
+
+	private now() {
+		return this.o.now?.() ?? Date.now();
+	}
+}
+
+/** Past this much audio in all, the oldest recordings go, whatever their age. */
+export const VOICE_AUDIO_BYTES = 2_000_000_000;
+
+function wavHeader(samples: number, rate: number): Buffer {
+	const h = Buffer.alloc(44);
+	h.write("RIFF", 0);
+	h.writeUInt32LE(36 + samples * 2, 4);
+	h.write("WAVEfmt ", 8);
+	h.writeUInt32LE(16, 16);
+	h.writeUInt16LE(1, 20); // PCM
+	h.writeUInt16LE(1, 22); // mono
+	h.writeUInt32LE(rate, 24);
+	h.writeUInt32LE(rate * 2, 28);
+	h.writeUInt16LE(2, 32);
+	h.writeUInt16LE(16, 34);
+	h.write("data", 36);
+	h.writeUInt32LE(samples * 2, 40);
+	return h;
+}
+
+/**
+ * The microphone's audio of each spoken conversation, as the plugin received it: one 16 kHz mono
+ * WAV per conversation in a folder next to the voice log, kept as long as the log. With the log's
+ * `audioMs` on each line, a moment can be listened to, or the whole conversation fed to the engine
+ * again. Only when the person switched it on. Never throws: audio that can't be written is skipped.
+ */
+export class VoiceAudio {
+	private fd: number | null = null;
+	private samples = 0;
+	/** The file being written, for the log. */
+	file: string | null = null;
+
+	constructor(
+		readonly dir: string,
+		private readonly o: { days?: number; bytes?: number; now?: () => number; rate?: number } = {},
+	) {}
+
+	/** How much audio of this conversation has arrived, or null when none is being kept. */
+	get ms(): number | null {
+		return this.fd === null ? null : Math.round((this.samples / this.rate) * 1000);
+	}
+
+	open(session: string) {
+		this.close();
+		try {
+			mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+			this.prune();
+			const name = `${new Date(this.now()).toISOString().replace(/[:.]/g, "-")}-${session.replace(/[^\w-]/g, "")}.wav`;
+			this.fd = openSync(join(this.dir, name), "w", 0o600);
+			writeSync(this.fd, wavHeader(0, this.rate));
+			this.samples = 0;
+			this.file = name;
+		} catch {
+			this.fd = null;
+			this.file = null;
+		}
+	}
+
+	write(pcm: Int16Array) {
+		if (this.fd === null) return;
+		try {
+			writeSync(this.fd, Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+			this.samples += pcm.length;
+		} catch {}
+	}
+
+	/** Ends the file: its header gets the length (a file left without one by a crash still holds the audio). */
+	close() {
+		if (this.fd === null) return;
+		try {
+			writeSync(this.fd, wavHeader(this.samples, this.rate), 0, 44, 0);
+			closeSync(this.fd);
+		} catch {}
+		this.fd = null;
+		this.file = null;
+	}
+
+	/** Drops recordings older than the days kept, then the oldest until the rest fits. */
+	private prune() {
+		const since = this.now() - (this.o.days ?? VOICE_LOG_DAYS) * 86_400_000;
+		const files = readdirSync(this.dir)
+			.filter((f) => f.endsWith(".wav"))
+			.map((f) => ({ f, ...statSync(join(this.dir, f)) }))
+			.map(({ f, mtimeMs, size }) => ({ f, mtimeMs, size }))
+			.sort((a, b) => a.mtimeMs - b.mtimeMs);
+		let total = files.reduce((n, x) => n + x.size, 0);
+		const max = this.o.bytes ?? VOICE_AUDIO_BYTES;
+		for (const x of files) {
+			if (x.mtimeMs >= since && total <= max) break;
+			try {
+				unlinkSync(join(this.dir, x.f));
+			} catch {}
+			total -= x.size;
+		}
+	}
+
+	private get rate() {
+		return this.o.rate ?? 16000;
 	}
 
 	private now() {

@@ -421,6 +421,21 @@ describe("the voice engine", () => {
 		h.engine.close();
 	});
 
+	test("its own goodbye, heard by the microphone, doesn't keep the conversation going", async () => {
+		const h = harness({ said: ["I'll stop listening for now."], config: { idleCloseMs: 50 } });
+		h.advance(100);
+		await new Promise((r) => setTimeout(r, 1100));
+		expect(h.spoken).toEqual([BYE]);
+		await h.feed(loud(1)); // the goodbye coming back, still being heard as it finishes
+		h.engine.played(clips(h.out)[0]!, "played");
+		await settle();
+		expect(h.out.some((m) => m.type === "end")).toBe(false); // not known yet whose words
+		await h.feed(quiet(2));
+		expect(h.asked).toEqual([]);
+		expect(h.out.some((m) => m.type === "end")).toBe(true);
+		h.engine.close();
+	});
+
 	test("talking during the goodbye keeps the conversation going", async () => {
 		const h = harness({ said: ["What's overdue?"], config: { idleCloseMs: 50 } });
 		h.advance(100);
@@ -927,7 +942,7 @@ describe("the conversation controller", () => {
 	});
 
 	test("talk that isn't for it gets no answer", async () => {
-		const h = harness({ said: ["Honey, can you grab the door?"], config: on, controller: () => ["ignore", 0.7] });
+		const h = harness({ said: ["Honey, can you grab the door?"], config: on, controller: () => ["ignore", 0.8] });
 		await h.feed(concat(loud(1.5), quiet(0.6)));
 		expect(h.asked).toEqual([]);
 		expect(h.out.find((m) => m.type === "ignored")).toMatchObject({ reason: "noise" });
@@ -972,12 +987,76 @@ describe("the conversation controller", () => {
 		h.engine.close();
 	});
 
+	test("when it isn't sure the words are thanks, goodbye, stop or not for it, the agent gets them", async () => {
+		for (const label of ["thanks", "bye", "stop", "ignore"] as const) {
+			const h = harness({ said: ["Okay so what I wanted to say is this."], config: on, controller: () => [label, 0.6] });
+			await h.feed(concat(loud(1.5), quiet(0.6)));
+			expect(h.asked).toEqual([{ text: "Okay so what I wanted to say is this.", continues: false }]);
+			expect(turns(h.out)[0]!.why).toContain("not sure enough");
+			h.engine.close();
+		}
+	});
+
 	test("it's off unless switched on", async () => {
 		let calls = 0;
 		const h = harness({ said: ["Add a task."], controller: () => (calls++, ["wait", 0.9]) });
 		await h.feed(concat(loud(1), quiet(0.5)));
 		expect(h.asked).toHaveLength(1);
 		expect(calls).toBe(0);
+		h.engine.close();
+	});
+});
+
+describe("what the voice log is told", () => {
+	const traces = (out: EngineOut[], e: string) => out.flatMap((m) => (m.type === "trace" && m.e === e ? [m.data] : []));
+	const turns = (out: EngineOut[]) => out.flatMap((m) => (m.type === "turn" ? [m.summary] : []));
+
+	test("the words of every turn, answered or not, and why it was heard as it was", async () => {
+		const h = harness({ said: ["Mm-hmm."] });
+		await h.feed(concat(loud(0.6), quiet(2)));
+		expect(turns(h.out)[0]).toMatchObject({ text: "Mm-hmm.", heard: "filler" });
+		expect(turns(h.out)[0]!.why).toBeTruthy();
+		expect(turns(h.out)[0]!.pauses![0]).toMatchObject({ words: "Mm-hmm." });
+		h.engine.close();
+	});
+
+	test("each pause, and what the controller was shown and chose at it", async () => {
+		const h = harness({ said: ["Add a task."], config: { controller: true, longWaitMs: 1000 }, controller: () => ["wait", 0.9] });
+		await h.feed(concat(loud(1), quiet(2)));
+		expect(traces(h.out, "pause")[0]).toMatchObject({ words: "Add a task.", judging: true });
+		expect(traces(h.out, "judge")[0]).toMatchObject({ said: "Add a task.", history: [], doing: { kind: "idle" }, label: "wait", p: 0.9, wait: true });
+		expect(traces(h.out, "judge")[0]!.probabilities).toMatchObject({ wait: 0.9 });
+		expect(turns(h.out)[0]!.pauses![0]).toMatchObject({ why: "controller: wait 0.90", waitMs: 1000 });
+		expect(traces(h.out, "asked")[0]).toMatchObject({ turn: 1, text: "Add a task." });
+		h.engine.close();
+	});
+
+	test("a controller that fails is logged with its error", async () => {
+		const h = harness({ said: ["Hello there."], config: { controller: true }, controller: () => null });
+		await h.feed(concat(loud(1), quiet(2)));
+		expect(traces(h.out, "judge")[0]).toMatchObject({ said: "Hello there.", error: "no decision model" });
+		h.engine.close();
+	});
+
+	test("every check before stopping the voice, with its scores and outcome; what it said; why it stopped", async () => {
+		const vp = new Float32Array(192).fill(1);
+		let score = 1;
+		const h = harness({ said: ["What's overdue in Houses?", "No wait, I meant the roofer invoice, hello?"], config: { onlyMe: true }, voiceprint: vp, score: () => score });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		expect(traces(h.out, "say").find((s) => !s.local)).toMatchObject({ clip: "t1.1", text: "Three tasks are overdue." });
+		h.engine.played("t1.1", "played");
+		h.advance(3000);
+		score = -1; // the voice check says it isn't the person
+		await h.feed(loud(1.4));
+		const refused = traces(h.out, "barge");
+		expect(refused.length).toBeGreaterThan(0);
+		expect(refused[0]).toMatchObject({ check: 1, outcome: "doesn't sound like the person" });
+		expect(refused[0]!.speaker).toMatchObject({ needs: 0.4 });
+		score = 1;
+		await h.feed(loud(0.6));
+		expect(traces(h.out, "barge").at(-1)).toMatchObject({ outcome: "stops the voice" });
+		expect(traces(h.out, "interrupt").at(-1)).toMatchObject({ reason: "barge-in", turn: 1 });
+		expect(traces(h.out, "speech")[0]).toMatchObject({ step: "start" });
 		h.engine.close();
 	});
 });

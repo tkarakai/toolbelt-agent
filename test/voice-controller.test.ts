@@ -61,7 +61,9 @@ describe("what the engine does with a decision", () => {
 		expect(heardFrom(decision("hold"), { ...c, speaking: true })).toEqual({ kind: "check-in", hold: true });
 		expect(heardFrom(decision("hold"), c)).toEqual({ kind: "backchannel", hold: true });
 	});
-	test("its first choice stands, however sure it is", () => {
-		expect(heardFrom(decision("stop", 0.2), c)).toEqual({ kind: "stop" });
+	test("when it isn't sure of anything that would leave the words unanswered, the agent gets them", () => {
+		for (const label of ["stop", "ignore", "hold", "repeat", "thanks", "bye", "checkin"] as const) expect(heardFrom(decision(label, 0.7), c)).toEqual({ kind: "request", unsure: true });
+		expect(heardFrom(decision("act", 0.2), c)).toEqual({ kind: "request" });
+		expect(heardFrom(decision("amend", 0.2), c)).toEqual({ kind: "request", joins: true });
 	});
 });
