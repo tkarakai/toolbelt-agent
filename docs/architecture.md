@@ -505,19 +505,35 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   on this Mac) the answering model for something small, so the server has loaded them by the time
   the first question ends.
 - **The voice log** (`src/voicelog.ts`, `voice/log.jsonl` in the data folder, mode 600): one JSON
-  line per event, kept 14 days (pruned when the plugin first writes in a run; a file over 2 MB
-  loses its older half). `start` (the models, the settings), `warm` (what, ms), `turn` (the
-  engine's `TurnSummary`: what it was heard as, seconds of speech, speech-to-text ms, the voice
-  check's score, `over`, `own`, `echoBy`, `echoOverruled`, `bargeChecks`, first phrase and first
-  sound ms, why it was cut short, and for an answered turn its `tools`, `waitedMs` for approvals,
-  `stills` and `longestQuietMs` with nothing heard while it worked; plus `mic`: chunks since the
-  last turn, how many arrived more than 250 ms after the one before and the longest gap, which is
-  the network holding audio up), `step` (during an answer: a tool call and its plugin, an approval
-  wait starting or `waited` with its ms, catching up, or the voice saying one of its own phrases,
-  by `kind`), `played` (a clip's length, `local` with the kind for the voice's own phrases, and
-  `lateMs`: how long after it should have ended the device reported it, the delay of the network
-  and the device's buffer; `PlaybackClock` counts a clip's length from when it could start, after
-  the clips queued before it), `error` and `end`. Never the words or the audio.
+  line per event, kept 14 days (pruned when the plugin first writes in a run; a file over 20 MB
+  loses its older half). It is for reconstructing a conversation afterwards: what was heard, what
+  was decided and why. It holds the person's words and what the voice said, stays on this
+  computer and is never sent anywhere; it holds no audio. When a decision is added to the voice,
+  its inputs and outcome go to this log (the engine's `trace`). The events:
+  - `start` (the models, the changed settings as `tuned`, the whole engine `config`), `warm`
+    (what, ms), `controller` (the decision model picked), `state` (each change of what the strip
+    shows), `error`, `end`.
+  - `speech`: `start` (was the voice playing, was the agent busy, ms since it last played),
+    `confirmed` (does it carry on the last turn, with the voice check's score), `cancelled`.
+  - `pause`: Smart Turn's probability, the words so far, the rules' verdict, the wait chosen and
+    why, whether the controller is being asked. `judge`: what the controller was shown (`history`,
+    `doing`, `said`) and its answer (label, every option's probability, ms), or its `error`.
+  - `barge`: each check before stopping the voice: the voice check's score and what it needs,
+    the own-voice score, `early`, and the `outcome` in words. `interrupt`: why the voice stopped
+    (barge-in, resumed, stop, attention, closed) and what was playing or queued.
+  - `turn` (the engine's `TurnSummary`): the words (`text`), what it was heard as and `why`, its
+    `pauses`, seconds of speech, speech-to-text ms, the voice check's score, `over`, `own`,
+    `echoBy`, `echoOverruled`, `bargeChecks`, `intent` or `controller` (with every option's
+    probability), first phrase and first sound ms, why it was cut short, and for an answered turn
+    its `tools`, `waitedMs`, `stills` and `longestQuietMs`; plus `mic`: chunks since the last
+    turn, how many arrived more than 250 ms late and the longest gap.
+  - `asked` (the text sent to the agent, and the turn it continues), `joins` (by the controller
+    or by timing), `queued` (said while the agent acts), `ignored` (the words and the reason),
+    `bye` (saying it, or cancelled because something was heard).
+  - `say` (each phrase the voice speaks: clip, text, `local` for its own phrases), `played` (a
+    clip's length and `lateMs`, the delay of the network and the device's buffer), `cut` (what
+    was heard of an answer that was stopped), `step` (during an answer: a tool call and its
+    plugin, an approval wait, catching up).
 - **Enrollment** uses the `enroll` composer (`voice.only`) on the "Only answer me" page: three
   sentences of at least 1.5 s each (`ENROLL_SENTENCES`), then the centroid is saved as
   `voice/voiceprint.json` (mode 600) and `onlyMe` is turned on.
@@ -551,7 +567,7 @@ tried again next start. The first version's file loads as one active agent (a cu
 `custom:1`). Unknown agents, malformed ids and results for missing agents are dropped.
 `threads/` holds saved chats (above); `workspace/` is the agents' working folder; `model-api/`
 holds the Direct agent's chats; `voice/voiceprint.json` the voiceprint (512 numbers, no audio);
-`voice/log.jsonl` the voice log (timings and outcomes of the last 14 days, no words or audio).
+`voice/log.jsonl` the voice log (the last 14 days of spoken conversations: words, decisions and timings; no audio).
 `modelApi.keepLoaded` (`"on"` or `""`) and `voice` (`on`, `stt`, `tts`, `voice`, `longWait`, `idle`,
 `onlyMe`) were added within schema 1; older versions ignore them. Keychain items (Toolbelt's, per plugin): `model-api/key` and
 `agents/<id>/env/<NAME>`; removing the plugin with its data deletes them.

@@ -212,7 +212,7 @@ function voicePayload() {
 	return join(import.meta.dir, "..", "payload", "voice");
 }
 
-/** What happened in spoken conversations, for looking into them afterwards (no words). */
+/** What happened in spoken conversations, for looking into them afterwards: words, decisions and timings, kept on this computer. */
 const voiceLog = new VoiceLog(join(data, "voice", "log.jsonl"));
 
 /** Talking to the agent (capability `ui.voice`). */

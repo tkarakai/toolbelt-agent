@@ -67,7 +67,7 @@ export type TalkOptions = {
 	/** Plugin ids → names, for "Checking OnTrack." */
 	names?: () => Record<string, string>;
 	log?: (line: string) => void;
-	/** The voice log (src/voicelog.ts): timings and outcomes, never words. */
+	/** The voice log (src/voicelog.ts): what was heard, decided and said, and the timings. */
 	record?: (event: VoiceLogEvent) => void;
 	/**
 	 * Gets the answering model ready as a conversation starts (a local model loads on its first
@@ -224,7 +224,7 @@ export class Talk {
 			const voice = s.voice || l.speech.pickVoice(await l.speech.voices(server, tts));
 			const voiceprint = s.onlyMe ? l.speaker.loadVoiceprint(this.o.dir) : null;
 			if (this.live !== live) return;
-			this.o.record?.({ e: "start", session: live.session, stt, tts, voice, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: s.idle, tuned: Object.keys(s.tuned).length });
+			this.o.record?.({ e: "start", session: live.session, stt, tts, voice, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: s.idle, tuned: s.tuned, config: engineConfig(s.tuned, s.phrases) });
 			// The models answer their first request slowly (the server loads them): ask now, while the
 			// person is still saying their first sentence.
 			const warmed = (what: string) => (r: { ms: number } | null) => r && this.o.record?.({ e: "warm", session: live.session, what, ms: Math.round(r.ms) });
@@ -311,6 +311,7 @@ export class Talk {
 			case "state": {
 				const was = this.view.state;
 				this.heard = !!m.hearing;
+				if (was !== m.state) this.o.record?.({ e: "state", session, state: m.state, ...(m.hint ? { hint: m.hint } : {}) });
 				this.view = { ...this.view, state: m.state, words: m.words, hint: m.hint };
 				// Back to listening after an answer was spoken: the agent can tidy up now.
 				if (m.state === "listening" && (was === "speaking" || was === "thinking" || was === "waiting")) this.o.idle?.();
@@ -330,10 +331,12 @@ export class Talk {
 				ctx.voice.flush(session);
 				break;
 			case "cut":
+				this.o.record?.({ e: "cut", session, turn: m.turn, spoken: m.spoken });
 				this.o.session.chat.cut(m.spoken);
 				this.o.changed();
 				break;
 			case "ignored":
+				this.o.record?.({ e: "ignored", session, turn: m.turn, reason: m.reason, text: m.text });
 				this.noteTurn = m.reason === "not-me" ? m.turn : null;
 				this.note(m.reason === "not-me" ? { text: "Not your voice", action: { id: HEARD, label: "That was me" } } : { text: `Not answered: “${m.text.slice(0, 40)}”` });
 				break;
@@ -361,6 +364,9 @@ export class Talk {
 				break;
 			case "step":
 				this.o.record?.({ e: "step", session, turn: m.turn, step: m.step, ...(m.plugin ? { plugin: m.plugin } : {}), ...(m.kind ? { kind: m.kind } : {}), ...(m.ms !== undefined ? { ms: m.ms } : {}) });
+				break;
+			case "trace":
+				this.o.record?.({ e: m.e, session, ...m.data });
 				break;
 			case "heard":
 				break;

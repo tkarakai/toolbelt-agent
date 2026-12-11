@@ -1,14 +1,15 @@
-// The voice log: one JSON line per event of a spoken conversation (its start and end, each turn's
-// timings and outcome, each clip's playback delay, problems), kept in the plugin's data for two
-// weeks. It's for finding out afterwards why a conversation went wrong (its own echo answered, a
-// slow first word, a network that delays audio). Never the words or the audio: what was said is in
-// the saved chat.
+// The voice log: one JSON line per event of a spoken conversation, kept in the plugin's data for
+// two weeks. It's for reconstructing afterwards what happened and why: everything heard (answered
+// or not) with its words, every pause and what was decided at it, every check before stopping the
+// voice with its scores, everything the voice said, each clip's playback delay, problems. It holds
+// the person's words, so it stays on this computer (mode 600) and is never sent anywhere. Not the
+// audio.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const VOICE_LOG_DAYS = 14;
 /** Past this size the oldest half goes, whatever its age. */
-export const VOICE_LOG_BYTES = 2_000_000;
+export const VOICE_LOG_BYTES = 20_000_000;
 
 export type VoiceLogEvent = { e: string } & Record<string, unknown>;
 

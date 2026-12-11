@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The voice log now records enough to work out afterwards why a spoken conversation went wrong: the words of everything it heard (answered or not), each pause and what was decided at it, every check before it stops talking with its scores, what the conversation controller was shown and chose, and what the voice said. The log stays on your computer (in the plugin's data, readable only by you, kept 14 days) and is never sent anywhere. It still holds no audio.
 
 ## 0.11.0 — 2026-12-11
 - Experimental: the voice can judge each pause by the conversation instead of by how finished you sound. Switch on "Understand the conversation" in the voice's Advanced settings; it needs the d3-mini decision model on your model server (oMLX). "Add a task" then waits for the rest instead of being answered, more detail said while it works joins your request, and "hang on" or "gimme a moment" makes it stop and listen. While it's on, the model alone decides what your words mean: the built-in word lists and the turn classifier aren't used. Without the model on your server, the voice behaves as before.
