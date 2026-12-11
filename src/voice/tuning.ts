@@ -35,7 +35,7 @@ export const TUNING: Tuning[] = [
 	{ key: "sayHere", group: "fillers", label: "Answer “are you there?”", description: "“I'm here.” when nothing is running, “I'm listening.” when you call it while it talks.", kind: "switch" },
 	{ key: "sayWelcome", group: "fillers", label: "Answer “thank you”", description: "“You're welcome.” once it's done.", kind: "switch" },
 
-	{ key: "controller", group: "turns", label: "Understand the conversation (experimental)", description: "A decision model on your model server (d3-mini in oMLX) judges each pause by what you've said and what it's doing: “Add a task” waits for the rest, “hang on” makes it listen, more detail joins your request. Off, or without that model: it goes by how finished you sound.", kind: "switch" },
+	{ key: "controller", group: "turns", label: "Understand the conversation (experimental)", description: "A decision model on your model server (d3-mini in oMLX) judges each pause by what you've said and what it's doing: “Add a task” waits for the rest, “hang on” makes it listen, more detail joins your request. While it's on, the built-in word lists aren't used. Off, or without that model: it goes by how finished you sound.", kind: "switch" },
 	ms("shortWaitMs", "turns", "After a whole sentence it's unsure about", "When it can't tell if you're done but the words make a full sentence.", [300, 600, 1000, 1500], 10_000),
 	ms("stopMs", "turns", "Silence before it checks you're done", "Shorter answers sooner; too short cuts you off at a breath.", [100, 200, 300, 500], 3000),
 	ms("maxSilenceMs", "turns", "Longest silence before it answers", "Whatever you were saying, it answers after this much quiet.", [1500, 2500, 4000], 15_000),

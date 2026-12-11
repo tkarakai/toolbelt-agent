@@ -246,12 +246,15 @@ export class TurnDetector {
 					this.o.textCheck ? this.o.textCheck(audio).catch(() => null) : Promise.resolve(null),
 				]);
 				const words: PauseWords | null = heard ? { text: heard.text, verdict: textCompleteness(heard.text), ms: performance.now() - t0 } : null;
-				const d = this.o.adaptive
-					? waitAfterPause(prediction.probability, words?.verdict ?? null, this.o)
-					: { waitMs: prediction.complete ? 0 : this.o.maxSilenceMs, why: prediction.complete ? "sounds finished" : "sounds unfinished" };
 				const judge = words?.text ? this.o.judge : undefined;
-				// While the judge thinks, the pause waits at least judgeWaitMs: its answer sets the wait.
-				this.waitMs = judge ? Math.max(d.waitMs, this.o.judgeWaitMs) : d.waitMs;
+				// With a judge, it alone sets the wait: judgeWaitMs while it thinks, and when it doesn't
+				// answer. The sound and the word rules aren't consulted.
+				const d = judge
+					? { waitMs: this.o.judgeWaitMs, why: "the controller didn't answer" }
+					: this.o.adaptive
+						? waitAfterPause(prediction.probability, words?.verdict ?? null, this.o)
+						: { waitMs: prediction.complete ? 0 : this.o.maxSilenceMs, why: prediction.complete ? "sounds finished" : "sounds unfinished" };
+				this.waitMs = d.waitMs;
 				this.pauseText = words?.text;
 				const record: PauseRecord = { atMs: this.clockMs, p: prediction.probability, words: words?.text, verdict: words?.verdict, waitMs: d.waitMs, why: d.why, ms: performance.now() - t0 };
 				this.pauses.push(record);
@@ -262,12 +265,12 @@ export class TurnDetector {
 					void judge(words!.text).then(
 						(v) => {
 							if (!same()) return;
-							if (!v) return void (this.waitMs = d.waitMs);
+							if (!v) return;
 							this.judged = v.judged;
 							this.waitMs = record.waitMs = v.wait ? this.o.longWaitMs : 0;
 							record.why = v.why;
 						},
-						() => same() && (this.waitMs = d.waitMs),
+						() => {},
 					);
 				} else if (this.silenceMs >= d.waitMs) {
 					events.push({ kind: "turn-end", atMs: this.clockMs, reason: "smart-turn", audio, prediction, silenceMs: this.silenceMs, speechMs: this.speechMs, transcript: this.pauseText, pauses: this.pauses });

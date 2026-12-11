@@ -864,7 +864,7 @@ describe("the conversation controller", () => {
 		await h.feed(concat(loud(1), quiet(0.6)));
 		expect(h.asked).toEqual([{ text: "Add a task called dentist.", continues: false }]);
 		expect(seen.map((m) => m.doing.kind)).toEqual(["idle", "idle"]);
-		expect(turns(h.out)[0]).toMatchObject({ endReason: "judge", controller: { label: "act", used: true } });
+		expect(turns(h.out)[0]).toMatchObject({ endReason: "judge", controller: { label: "act" } });
 		h.engine.close();
 	});
 
@@ -934,17 +934,42 @@ describe("the conversation controller", () => {
 		h.engine.close();
 	});
 
-	test("when it isn't sure, or doesn't answer, the rules decide", async () => {
-		const unsure = harness({ said: ["Mm-hmm."], config: on, controller: () => ["act", 0.2] });
-		await unsure.feed(concat(loud(0.6), quiet(0.6)));
-		expect(unsure.asked).toEqual([]);
-		expect(turns(unsure.out)[0]).toMatchObject({ heard: "filler", controller: { label: "act", used: false } });
-		unsure.engine.close();
-		const down = harness({ said: ["What's overdue in Houses?"], config: on, controller: () => null });
-		await down.feed(concat(loud(1), quiet(0.6)));
-		expect(down.asked).toHaveLength(1);
-		expect(turns(down.out)[0]).not.toHaveProperty("controller");
-		down.engine.close();
+	test("the rules and the turn classifier have no say: its choice stands, however sure it is", async () => {
+		let classified = 0;
+		const h = harness({ said: ["Mm-hmm."], config: on, intent: () => (classified++, ["backchannel", 0.99]), controller: () => ["act", 0.2] });
+		await h.feed(concat(loud(0.6), quiet(0.6)));
+		expect(h.asked).toEqual([{ text: "Mm-hmm.", continues: false }]);
+		expect(classified).toBe(0);
+		expect(turns(h.out)[0]).toMatchObject({ heard: "request", controller: { label: "act", p: 0.2 } });
+		expect(turns(h.out)[0]).not.toHaveProperty("intent");
+		h.engine.close();
+	});
+
+	test("“stop” and “that's all” are what it says they are, not what the word lists say", async () => {
+		const stop = harness({ said: ["Stop."], config: on, controller: () => ["act", 0.9] });
+		await stop.feed(concat(loud(0.6), quiet(0.6)));
+		expect(stop.asked).toHaveLength(1);
+		stop.engine.close();
+		const bye = harness({ said: ["I think we're finished here."], config: on, controller: () => ["bye", 0.8] });
+		await bye.feed(concat(loud(1), quiet(0.6)));
+		expect(bye.asked).toEqual([]);
+		expect(bye.spoken).toContain(BYE);
+		bye.engine.close();
+		const thanks = harness({ said: ["That's all, thanks."], config: on, controller: () => ["thanks", 0.8] });
+		await thanks.feed(concat(loud(1), quiet(0.6)));
+		expect(WELCOME).toContain(thanks.spoken.at(-1)!);
+		thanks.engine.close();
+	});
+
+	test("when it doesn't answer, the words go to the agent after a moment, whatever they are", async () => {
+		const h = harness({ said: ["Mm-hmm."], config: on, controller: () => null });
+		await h.feed(concat(loud(0.6), quiet(1)));
+		expect(h.asked).toEqual([]); // not ended by how it sounds
+		await h.feed(quiet(0.8));
+		expect(h.asked).toEqual([{ text: "Mm-hmm.", continues: false }]);
+		expect(turns(h.out)[0]).not.toHaveProperty("controller");
+		expect(turns(h.out)[0]).toMatchObject({ heard: "request", endReason: "wait" });
+		h.engine.close();
 	});
 
 	test("it's off unless switched on", async () => {

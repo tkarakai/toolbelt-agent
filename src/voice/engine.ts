@@ -41,8 +41,9 @@ export type EngineConfig = {
 	longWaitMs: number;
 	/**
 	 * The conversation controller (controller.ts): a decision model on the model server judges each
-	 * pause by the conversation, in place of "sounds finished" and the word rules. Needs
-	 * `EngineDeps.controller`; without it, or when it isn't sure or doesn't answer, the rules stand.
+	 * pause by the conversation, in place of "sounds finished", the word rules and the turn
+	 * classifier: with it, none of those is used. Needs `EngineDeps.controller`; without it the
+	 * rules stand.
 	 */
 	controller: boolean;
 	/** The wait when Smart Turn hesitates but the words are a whole sentence. */
@@ -169,7 +170,7 @@ export type TurnSummary = {
 	/** What the turn classifier made of it: the kind, how sure (0–1), how long it took. */
 	intent?: { label: string; p: number; ms: number };
 	/** What the conversation controller made of the last pause, and whether the turn went by it. */
-	controller?: { label: string; p: number; ms: number; used: boolean };
+	controller?: { label: string; p: number; ms: number };
 	/** Its words matched the voice's, but the voice check said it was the person. */
 	echoOverruled?: true;
 	/** Talking over the voice: how often it was checked for stopping the voice. */
@@ -379,7 +380,7 @@ export class VoiceEngine {
 	private async judge(text: string) {
 		const d = await this.d.controller!.decide({ history: [...this.lines], doing: this.doing(), said: text }).catch(() => null);
 		if (!d) return null;
-		const wait = d.label === "wait" && !!heardFrom(d, { canRepeat: false, closing: false, speaking: false });
+		const wait = d.label === "wait";
 		return { wait, why: `controller: ${d.label} ${d.p.toFixed(2)}`, judged: d };
 	}
 
@@ -693,21 +694,25 @@ export class VoiceEngine {
 		const text = stt.text.trim();
 		const base: Omit<TurnSummary, "id" | "heard" | "firstPhraseMs" | "firstAudioMs" | "interrupted"> = { endReason: t.endReason, speechSeconds: audio.length / RATE, silenceMs: t.silenceMs, sttReused: t.transcript !== undefined, sttMs: performance.now() - t0, ...(over ? { over } : {}), ...(own !== null ? { own: Math.round(own * 100) / 100 } : {}), ...(t.bargeChecks ? { bargeChecks: t.bargeChecks } : {}) };
 		const asked = this.lastHeard().trim().endsWith("?");
-		const rules: Heard = this.config.ignoreNoise ? heardAs(text, { asked, names: Object.values(this.d.names ?? {}) }) : { kind: text ? "request" : "empty", reason: "" };
+		// With the conversation controller, it alone says what the words mean: no word rules, no
+		// turn classifier. What it didn't judge (it didn't answer in time) goes to the agent.
+		const model = this.config.controller && !!this.d.controller;
+		const rules: Heard = this.config.ignoreNoise && !model ? heardAs(text, { asked, names: Object.values(this.d.names ?? {}) }) : { kind: text ? "request" : "empty", reason: "" };
 		// The words' meaning, by the turn classifier (a few ms): "shut up" stops it like "stop" does,
 		// "thank you" gets a "you're welcome". Only when it's sure (decide.ts); otherwise the rules.
-		const intent = this.config.ignoreNoise && this.config.classify && text && this.d.intent ? await this.d.intent.classify(text).catch(() => null) : null;
+		const intent = this.config.ignoreNoise && this.config.classify && !model && text && this.d.intent ? await this.d.intent.classify(text).catch(() => null) : null;
 		if (intent) base.intent = { label: intent.label, p: Math.round(intent.p * 100) / 100, ms: Math.round(intent.ms * 10) / 10 };
 		let heard: Heard | { kind: "not-me"; reason: string } = decide(rules, intent, { speaking: over || this.outstanding.size > 0, busy: !!this.current && !this.current.done, asked, canRepeat: !!this.lastAnswer, words: normalizeWords(text).length });
-		// The conversation controller judged these words at the pause that ended the turn: when it's
-		// sure, the turn goes by what it made of them, in place of the rules and the classifier.
-		const judged = this.config.controller && text ? t.judged : undefined;
-		const model = judged ? heardFrom(judged, { canRepeat: !!this.lastAnswer, closing: rules.kind === "closing", speaking: over || this.outstanding.size > 0 }) : null;
-		if (judged) base.controller = { label: judged.label, p: Math.round(judged.p * 100) / 100, ms: Math.round(judged.ms), used: !!model };
-		if (model) heard = { kind: model.kind, reason: `controller: ${judged!.label}` };
+		const judged = model && text ? t.judged : undefined;
+		const by = judged ? heardFrom(judged, { canRepeat: !!this.lastAnswer, speaking: over || this.outstanding.size > 0 }) : null;
+		if (judged) base.controller = { label: judged.label, p: Math.round(judged.p * 100) / 100, ms: Math.round(judged.ms) };
+		if (by) heard = { kind: by.kind, reason: `controller: ${judged!.label}` };
+		else if (model && text) heard = { kind: "request", reason: "the controller didn't answer" };
 		// Only the stop words themselves skip the echo and voice checks: what the classifier takes for
-		// "stop" could be the voice's own words coming back.
+		// "stop" could be the voice's own words coming back. The controller's "stop" is checked for
+		// echo, and then stops it whoever said it.
 		const literalStop = rules.kind === "stop";
+		const anyones = literalStop || (!!by && heard.kind === "stop");
 		// Its own voice, picked up by the microphone (a phone's speaker, no echo cancelling): ignored
 		// without a note, and never answered when the person then asks whether it's there.
 		// Its words, or (whatever the words) its sound, unless the voice check says it's the person.
@@ -730,12 +735,12 @@ export class VoiceEngine {
 		// (Not over the goodbye: that's the moment to say "wait, one more".)
 		if (over && !t.overBye && !resumed && heard.kind === "request" && !mine && t.startAt - this.playingSince < this.config.firstPhraseMs && normalizeWords(text).length <= this.config.firstPhraseWords) heard = { kind: "fragment", reason: "a few words over the voice's first moments" };
 		// "Stop" works for anyone: stopping is harmless, and a missed "stop" is the worst miss.
-		if (speaker && speaker.score < speaker.threshold && heard.kind !== "empty" && !literalStop) heard = { kind: "not-me", reason: "doesn't sound like you" };
+		if (speaker && speaker.score < speaker.threshold && heard.kind !== "empty" && !anyones) heard = { kind: "not-me", reason: "doesn't sound like you" };
 		// A continuation is judged together with what came before ("…please. What" + "is it?").
 		if (resumed && !model && heard.kind !== "not-me" && heard.kind !== "empty" && heard.kind !== "stop") heard = { kind: "request", reason: "continues the last turn" };
 		// More detail for the request in progress joins it, however many times, until the agent acts
 		// (then it's queued: see accept).
-		if (model?.joins && heard.kind === "request" && !resumed && this.current && !this.current.done && !this.current.acting) resumed = this.current;
+		if (by?.joins && heard.kind === "request" && !resumed && this.current && !this.current.done && !this.current.acting) resumed = this.current;
 		const done = (kind: TurnSummary["heard"]) => {
 			this.d.out({ type: "turn", summary: { id, ...base, heard: kind, ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
 			this.touch();

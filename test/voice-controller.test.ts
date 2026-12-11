@@ -44,7 +44,7 @@ describe("the conversation controller's request", () => {
 });
 
 describe("what the engine does with a decision", () => {
-	const c = { canRepeat: true, closing: false, speaking: false };
+	const c = { canRepeat: true, speaking: false };
 	test("each decision has its outcome", () => {
 		expect(heardFrom(decision("act"), c)).toEqual({ kind: "request" });
 		expect(heardFrom(decision("wait"), c)).toEqual({ kind: "request" });
@@ -54,14 +54,14 @@ describe("what the engine does with a decision", () => {
 		expect(heardFrom(decision("checkin"), c)).toEqual({ kind: "check-in" });
 		expect(heardFrom(decision("repeat"), c)).toEqual({ kind: "repeat" });
 		expect(heardFrom(decision("repeat"), { ...c, canRepeat: false })).toEqual({ kind: "request" });
-		expect(heardFrom(decision("bye"), c)).toEqual({ kind: "thanks" });
-		expect(heardFrom(decision("bye"), { ...c, closing: true })).toEqual({ kind: "closing" });
+		expect(heardFrom(decision("thanks"), c)).toEqual({ kind: "thanks" });
+		expect(heardFrom(decision("bye"), c)).toEqual({ kind: "closing" });
 	});
 	test("“hold on” takes the floor while it talks, and is nothing to answer otherwise", () => {
 		expect(heardFrom(decision("hold"), { ...c, speaking: true })).toEqual({ kind: "check-in", hold: true });
 		expect(heardFrom(decision("hold"), c)).toEqual({ kind: "backchannel", hold: true });
 	});
-	test("an unsure decision isn't used", () => {
-		expect(heardFrom(decision("stop", 0.3), c)).toBeNull();
+	test("its first choice stands, however sure it is", () => {
+		expect(heardFrom(decision("stop", 0.2), c)).toEqual({ kind: "stop" });
 	});
 });

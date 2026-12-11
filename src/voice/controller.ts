@@ -2,14 +2,14 @@
 // model server (a Jev-style "System One" model, such as Decision 3.0's d3-mini in oMLX) says what
 // they just did, given what the voice is doing: a whole request, an unfinished one, more detail
 // for the request in progress, "hold on", "stop", talk that isn't for it, "say that again",
-// goodbye, or "are you there?". It returns a probability per option and writes no text.
+// thanks, goodbye, or "are you there?". It returns a probability per option and writes no text.
 //
 // Pure of the engine: it builds the request and reads the answer. The wording is part of the
 // model's input and was chosen by measurement: asking what the person said scored far better than
 // asking what the assistant should do. Change it only with the evaluation at hand.
 import type { SpeechServer } from "./speech.ts";
 
-export const DECISIONS = ["act", "wait", "amend", "hold", "stop", "ignore", "repeat", "bye", "checkin"] as const;
+export const DECISIONS = ["act", "wait", "amend", "hold", "stop", "ignore", "repeat", "thanks", "bye", "checkin"] as const;
 export type DecisionLabel = (typeof DECISIONS)[number];
 
 /** What the voice is doing as the person pauses. */
@@ -28,7 +28,8 @@ const CRITERIA: Record<DecisionLabel, string> = {
 	stop: "Cancelling or rejecting what the assistant is doing or saying",
 	ignore: "Not meant for the assistant: mm-hm or okay while it talks, words to someone else, the assistant's own words echoed back, or nonsense from mishearing",
 	repeat: "Didn't hear the assistant's last answer and wants it said again",
-	bye: "Thanking the assistant or ending the conversation",
+	thanks: "Thanking the assistant, with nothing more to ask right now",
+	bye: "Ending the conversation: goodbye, that's all, they're done",
 	checkin: "Asking whether the assistant is there, heard them, or what it is doing",
 };
 
@@ -97,17 +98,13 @@ export async function decisionModel(s: SpeechServer): Promise<string | null> {
 	return pickDecisionModel((j.data ?? []).map((m) => m.id ?? "").filter(Boolean));
 }
 
-/** Below this the model isn't sure enough: the word rules and the turn classifier decide. */
-export const SURE = 0.35;
-
 /**
- * What the engine does with a decision. `joins`: the words go with the request in progress.
- * `hold`: the voice stops talking and listens. Null: not sure enough to go by.
- * A turn that ended while the model still said "wait" (a long silence) goes to the agent, which
- * asks for what's missing.
+ * What the engine does with a decision: the model's first choice, however sure it is (the voice
+ * log keeps the probability). `joins`: the words go with the request in progress. `hold`: the
+ * voice stops talking and listens. A turn that ended while the model still said "wait" (a long
+ * silence) goes to the agent, which asks for what's missing.
  */
-export function heardFrom(d: Decision, c: { canRepeat: boolean; closing: boolean; speaking: boolean }): { kind: "request" | "stop" | "backchannel" | "repeat" | "thanks" | "closing" | "check-in"; joins?: true; hold?: true } | null {
-	if (d.p < SURE) return null;
+export function heardFrom(d: Decision, c: { canRepeat: boolean; speaking: boolean }): { kind: "request" | "stop" | "backchannel" | "repeat" | "thanks" | "closing" | "check-in"; joins?: true; hold?: true } {
 	switch (d.label) {
 		case "act":
 		case "wait":
@@ -122,8 +119,10 @@ export function heardFrom(d: Decision, c: { canRepeat: boolean; closing: boolean
 			return { kind: "backchannel" };
 		case "repeat":
 			return c.canRepeat ? { kind: "repeat" } : { kind: "request" };
+		case "thanks":
+			return { kind: "thanks" };
 		case "bye":
-			return { kind: c.closing ? "closing" : "thanks" };
+			return { kind: "closing" };
 		case "checkin":
 			return { kind: "check-in" };
 	}

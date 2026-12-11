@@ -411,21 +411,26 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     default). A Jev-style decision model on the person's model server (`/v1/systemone`; d3-mini in
     oMLX, picked by `pickDecisionModel`) judges the words at each pause by the conversation: its
     last four lines, what the voice is doing (listening, working, speaking and what it said), and
-    the words so far. One choice question, nine options: act, wait, amend, hold, stop, ignore,
-    repeat, bye, checkin. The wording asks what the person said, not what the assistant should
+    the words so far. One choice question, ten options: act, wait, amend, hold, stop, ignore,
+    repeat, thanks, bye, checkin. The wording asks what the person said, not what the assistant should
     do; that scored far better and is part of the model's input, so change it only with an
     evaluation. The model rereads its whole input on each call (about 1 ms a token, 0.2–0.35 s
     here), hence the short history.
     - The turn detector's `judge` runs it while audio goes on: `wait` keeps listening for
       `longWaitMs` (then the turn goes to the agent, which asks for the rest); anything else ends
       the turn at once (`endReason: "judge"`). An answer that arrives after the person spoke
-      again is dropped; no answer within `judgeWaitMs` leaves the wait to Smart Turn and the words.
-    - `heardFrom` maps a decision the model is sure of (`SURE`) to the engine's outcomes, in place
-      of the rules and the turn classifier; the echo and voice checks still apply after it. `amend`
+      again is dropped; without an answer the turn ends after `judgeWaitMs` of
+      silence. Smart Turn and the word rules (`waitAfterPause`) aren't consulted.
+    - `heardFrom` maps the decision (the model's first choice, however sure) to the engine's
+      outcomes. While the controller is on, the word rules (`heardAs`) and the turn classifier
+      aren't run: a turn it didn't judge goes to the agent as a request. What stays are the checks
+      of who is speaking (echo, voiceprint, a few words over the voice's first moments) and the
+      timing that joins speech carried on right after a turn's end. Its "stop" is checked for
+      echo, then stops the voice whoever said it. `amend`
       joins the request in progress however often (until the agent acts: then it is queued, and
       several queued pieces are one request). `hold` while it talks stops it with "I'm listening."
-    - Without a decision model on the server, when it isn't sure or doesn't answer, the rules
-      stand. Each turn logs `controller` (label, probability, ms, used); the session logs the
+    - Without a decision model on the server the switch does nothing: the rules stand. Each turn
+      logs `controller` (label, probability, ms); the session logs the
       model picked (`e: "controller"`).
   - `speaker.ts` and `fbank.ts`: the CAM++ voiceprint (Kaldi fbank in TypeScript), cosine against
     the enrolled one, threshold 0.5 (0.2 under 1.5 s of speech, a short continuation scored with
