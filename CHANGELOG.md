@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.11.0 — 2026-12-11
 - Experimental: the voice can judge each pause by the conversation instead of by how finished you sound. Switch on "Understand the conversation" in the voice's Advanced settings; it needs the d3-mini decision model on your model server (oMLX). "Add a task" then waits for the rest instead of being answered, more detail said while it works joins your request, and "hang on" or "gimme a moment" makes it stop and listen. While it's on, the model alone decides what your words mean: the built-in word lists and the turn classifier aren't used. Without the model on your server, the voice behaves as before.
 - Several things you say while the agent is busy acting are now asked as one request, in order. Before, each one replaced the last.
 
