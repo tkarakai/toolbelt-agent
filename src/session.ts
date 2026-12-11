@@ -12,7 +12,7 @@ import { IDLE_SUMMARY_SHARE } from "./model-api/context";
 export type Status = "idle" | "starting" | "working";
 export type Problem = { text: string; install?: string; settings?: boolean };
 
-export const CLIENT = { name: "toolbelt-agent", title: "ToolBelt Assistant", version: "0.10.0" };
+export const CLIENT = { name: "toolbelt-agent", title: "ToolBelt Assistant", version: "0.11.0" };
 
 /**
  * What the agent is told before the person's first question. It agrees with ToolBelt's own MCP
