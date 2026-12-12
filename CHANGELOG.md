@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Built with ToolBelt SDK 0.18.1 (was 0.9.0). Nothing changes in how the plugin looks or works.
 
 ## 0.12.0 — 2026-12-11
 - The voice log now records enough to work out afterwards why a spoken conversation went wrong: the words of everything it heard (answered or not), each pause and what was decided at it, every check before it stops talking with its scores, what the conversation controller was shown and chose, and what the voice said. The log stays on your computer (in the plugin's data, readable only by you, kept 14 days) and is never sent anywhere. Audio is only kept if you switch on "Keep recordings for troubleshooting" in the voice's Advanced settings: then each conversation's microphone audio is saved next to the log, for 14 days, about 2 MB a minute.
