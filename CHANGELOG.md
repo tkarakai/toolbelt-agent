@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.12.1 — 2026-12-12
 - When agents can't reach ToolBelt, the chat (and the voice) points to Settings → Agent Access, the name ToolBelt uses for that tab now, instead of Settings → Agents.
 - Built with ToolBelt SDK 0.19.0 (was 0.9.0). An agent's change to one of its fields is refused, instead of overwriting it, when the field changed since the agent read it (with ToolBelt 0.27.0).
 
