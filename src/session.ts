@@ -412,7 +412,7 @@ export class AgentSession {
 		}
 		const socket = command[command.indexOf("--socket") + 1];
 		if (command.includes("--socket") && socket && !existsSync(socket)) {
-			this.problem = { text: "Agents can't reach ToolBelt yet: turn on Settings → Agents → “Let agents use ToolBelt”." };
+			this.problem = { text: "Agents can't reach ToolBelt yet: turn on Settings → Agent Access → “Let agents use ToolBelt”." };
 			throw new Error(this.problem.text);
 		}
 		return { name: "toolbelt", command: command[0], args: [...command.slice(1), "mcp", "--client", `Assistant via ${agentName}`], env: [] };

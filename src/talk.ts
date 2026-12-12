@@ -25,7 +25,7 @@ export const ENROLL_SENTENCES = [
 ];
 /** The enrollment page's composer; the chat's is "ask". */
 export const ENROLL_COMPOSER = "enroll";
-/** A problem as the voice says it: "Settings → Agents → “Let agents use ToolBelt”" reads as words. */
+/** A problem as the voice says it: "Settings → Agent Access → “Let agents use ToolBelt”" reads as words. */
 export function spokenProblem(text: string): string {
 	return text.replace(/\s*→\s*/g, ", ").replace(/[“”"]/g, "").replace(/\s+/g, " ").trim();
 }

@@ -472,7 +472,7 @@ function agentsView(s: ViewState): Node {
 				actions: s.threads.length ? [{ id: "clear-threads", label: "Delete all", icon: "trash", tone: "destructive", confirm: `Delete all ${s.threads.length} saved chats, pinned ones too?` }] : [],
 				children: [],
 			},
-			{ type: "markdown", text: `**What agents can see.** The screens of the plugins ToolBelt's Settings → Agents lets them read. They ask before showing you a screen, and here they have no files, shell or web. [Local models](${LOCAL_DOCS}) · [Other agents](${DOCS})` },
+			{ type: "markdown", text: `**What agents can see.** The screens of the plugins ToolBelt's Settings → Agent Access lets them read. They ask before showing you a screen, and here they have no files, shell or web. [Local models](${LOCAL_DOCS}) · [Other agents](${DOCS})` },
 		],
 	};
 }

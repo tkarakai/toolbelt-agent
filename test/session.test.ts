@@ -70,7 +70,7 @@ test("only ToolBelt's tools are allowed; anything else is refused and said so", 
 test("problems say what to do: agents off in ToolBelt, an agent that isn't installed, an agent that quits", async () => {
 	const off = session(undefined, { agentCommand: ["/bun", "/cli.js", "--socket", join(root, "missing.sock")] });
 	await off.s.ask("hi");
-	expect(off.s.problem?.text).toContain("Settings → Agents");
+	expect(off.s.problem?.text).toContain("Settings → Agent Access");
 	expect(off.s.status).toBe("idle");
 
 	const missing = session(undefined, { resolve: async () => ({ ok: false, id: "codex", name: "Codex", reason: "Codex's ACP mode isn't installed.", install: "npm install -g @agentclientprotocol/codex-acp" }) });
