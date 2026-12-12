@@ -15,14 +15,14 @@
     "voice:intents": "bun scripts/intent-train.ts"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.6.1",
-    "@earendil-works/pi-ai": "1.6.1",
-    "@earendil-works/pi-durable": "1.6.1",
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
     "@toolbelt/sdk": "https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.19.0/toolbelt-sdk-0.19.0.tgz",
     "onnxruntime-node": "1.31.1"
   },
   "devDependencies": {
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.4.5",
     "typescript": "~7.0.2"
   }
 }
