@@ -16,7 +16,7 @@ behind it, so you keep working while you talk to the agent.
    and approve execution. Plugin code runs with your user privileges; process isolation is not a
    security sandbox. Requires Toolbelt 0.10.0 or later on an Apple silicon Mac (talking to it needs
    0.13.0).
-2. Turn on **Settings → Agents → Let agents use ToolBelt**, and choose there which plugins agents
+2. Turn on **Settings → Agent Access → Let agents use ToolBelt**, and choose there which plugins agents
    may read and which they may act on.
 3. Press **⌘K** (or click **Assistant** at the bottom of the sidebar). The first time, the window opens
    on its list of agents: pick one and **Use** it:

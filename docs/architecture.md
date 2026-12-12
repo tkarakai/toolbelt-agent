@@ -281,7 +281,7 @@ ignored (agents that log to stdout).
 - The first question starts the agent in `<data>/workspace` (an empty folder) and opens a session
   whose only MCP server is Toolbelt's: `TOOLBELT_AGENT_COMMAND` (the SDK's `agentCommand()`) plus
   `mcp --client "Assistant via <agent name>"`, so Toolbelt's grants and audit log name it. When the
-  socket in that command doesn't exist, the chat says to turn on Settings → Agents instead.
+  socket in that command doesn't exist, the chat says to turn on Settings → Agent Access instead.
 - For Claude Code the session's `_meta.claudeCode.options` (`CLAUDE_ISOLATION`) sets `tools: []`
   (no built-in tools), `settingSources: []` (none of the person's Claude settings, hooks or
   permission rules), `strictMcpConfig: true` (none of their MCP servers) and

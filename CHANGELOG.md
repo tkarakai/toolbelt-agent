@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- When agents can't reach ToolBelt, the chat (and the voice) points to Settings → Agent Access, the name ToolBelt uses for that tab now, instead of Settings → Agents.
 - Built with ToolBelt SDK 0.18.1 (was 0.9.0). Nothing changes in how the plugin looks or works.
 
 ## 0.12.0 — 2026-12-11
