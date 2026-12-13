@@ -10,7 +10,7 @@ import { APPROVAL_TOOLS } from "../src/chat";
 import { LAST_PLUGIN } from "../src/model-api/agent";
 import { ENV } from "../src/model-api/config";
 import { MAP_LEFT_OUT, mapsRead, transcript } from "../src/model-api/context";
-import { fitMaps, listedPlugins, MAP_REFRESH_MS, mapId, mapPlugin, MAPS_INTRO, mapsSection, MAX_MAPS, shownMaps, startingPlugin } from "../src/model-api/maps";
+import { fitMaps, listedPlugins, mapId, mapPlugin, MAPS_INTRO, mapsSection, MAX_MAPS, shownMaps, startingPlugin } from "../src/model-api/maps";
 import { CHANGING } from "../src/model-api/prompt";
 import { ModelApiServer } from "../src/model-api/server";
 import { fakeMap, fakeMapMcp, fakeModelServer } from "./model-api-fakes";
@@ -99,17 +99,17 @@ describe("what a map says of itself, and which plugin a chat starts with", () =>
 
 	test("the section holds the maps whole and reads back as the same maps", () => {
 		expect(mapsSection([])).toBeUndefined();
-		const section = mapsSection([{ plugin: "ontrack", text: ONTRACK, at: 5 }, { plugin: "upkeep", text: UPKEEP, at: 6 }])!;
+		const section = mapsSection([{ plugin: "ontrack", text: ONTRACK }, { plugin: "upkeep", text: UPKEEP }])!;
 		expect(section.startsWith(MAPS_INTRO)).toBe(true);
 		expect(section).toContain(ONTRACK);
 		expect(section).toContain(UPKEEP);
-		// As pi-durable replays it for a reopened chat: tagged. The maps count as old, so they're read again.
-		expect(shownMaps(`<maps>\n${section}\n</maps>`)).toEqual([{ plugin: "ontrack", text: ONTRACK, at: 0 }, { plugin: "upkeep", text: UPKEEP, at: 0 }]);
+		// As pi-durable replays it for a reopened chat: tagged.
+		expect(shownMaps(`<maps>\n${section}\n</maps>`)).toEqual([{ plugin: "ontrack", text: ONTRACK }, { plugin: "upkeep", text: UPKEEP }]);
 		expect(shownMaps(undefined)).toEqual([]);
 	});
 
 	test("maps that don't fit make room, the plugin in view last", () => {
-		const map = (plugin: string, size = 100) => ({ plugin, text: "x".repeat(size), at: 1 });
+		const map = (plugin: string, size = 100) => ({ plugin, text: "x".repeat(size) });
 		const many = ["a", "b", "c", "d", "e"].map((p) => map(p));
 		expect(fitMaps(many, 10_000, "a").map((m) => m.plugin)).toEqual(["a", "d", "e"]);
 		expect(fitMaps(many, 10_000, null)).toHaveLength(MAX_MAPS);
@@ -248,23 +248,30 @@ describe("a map stays through a long chat", () => {
 		expect(d.mapReads()).toEqual(["ontrack"]);
 	});
 
-	test("an idle chat reads an old map again, and a changed one replaces it from the next question on", async () => {
+	test("a kept map isn't read again on a timer: an idle chat, however old its map, reads nothing", async () => {
 		const d = direct();
 		await d.request("initialize", { protocolVersion: 1 });
 		const id = await d.chat();
 		await d.ask(id, "Add milk");
-		await d.request("_toolbelt/idle", { sessionId: id });
-		expect(d.mapReads()).toEqual(["ontrack"]); // read moments ago: not again
-
 		const realNow = Date.now;
 		cleanup.push(() => void (Date.now = realNow));
-		Date.now = () => realNow() + MAP_REFRESH_MS + 1000;
+		Date.now = () => realNow() + 60 * 60_000;
+		d.maps.ontrack = fakeMap("ontrack", "OnTrack", "5e6f7a8b", '## Screen "tasks": Tasks\nToolbar actions: New task…; New label…');
+		await d.request("_toolbelt/idle", { sessionId: id });
+		await d.ask(id, "And bread");
+		expect(d.mapReads()).toEqual(["ontrack"]);
+		expect(d.requests().at(-1)!.system).toBe(d.requests()[0]!.system);
+	});
+
+	test("the kept map follows a newer one the model read itself, from the next question on", async () => {
+		const d = direct({ model: { tool: "read_map", answer: "Done." } });
+		await d.request("initialize", { protocolVersion: 1 });
+		const id = await d.chat();
 		const changed = fakeMap("ontrack", "OnTrack", "5e6f7a8b", '## Screen "tasks": Tasks\nToolbar actions: New task…; New label…');
 		d.maps.ontrack = changed;
-		await d.request("_toolbelt/idle", { sessionId: id });
-		expect(d.mapReads()).toEqual(["ontrack", "ontrack"]);
-		expect(d.log.some((l) => l.includes("map of ontrack changed (1a2b3c4d → 5e6f7a8b)"))).toBe(true);
-		await d.ask(id, "And a label for it");
+		await d.ask(id, "Add a label");
+		expect(d.requests()[0]!.system).toContain("1a2b3c4d");
+		await d.ask(id, "And another");
 		const last = d.requests().at(-1)!.system;
 		expect(last).toContain(changed);
 		expect(last).not.toContain("1a2b3c4d");
@@ -285,7 +292,7 @@ describe("a map stays through a long chat", () => {
 		await second.request("initialize", { protocolVersion: 1 });
 		await second.request("session/load", { sessionId: id, cwd: "/tmp", mcpServers: MCP });
 		await second.ask(id, "And bread");
-		expect(second.mapReads()).toEqual([]); // as it was; an idle moment reads it again
+		expect(second.mapReads()).toEqual([]); // as it was
 		expect(second.requests()[0]!.system).toBe(first.requests()[0]!.system);
 	});
 });

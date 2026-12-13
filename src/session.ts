@@ -68,7 +68,15 @@ export type SessionOptions = {
 	now?: () => Date;
 	/** A session that was opened but never asked anything was closed: its agent's records of it can go. */
 	discarded?: (agentId: string, sessionId: string) => void;
+	/**
+	 * The id of the plugin whose screen the person has open under the Assistant's window, as
+	 * ToolBelt says it (`ctx.inView`); null when it shows none or ToolBelt doesn't say.
+	 */
+	inView?: () => string | null;
 };
+
+/** Agents told which plugin is in view (`_meta.toolbelt.plugin` of `session/new` and `session/prompt`): the Direct agent keeps that plugin's map in its system prompt. */
+export const IN_VIEW_AGENTS: ReadonlySet<string> = new Set(["model-api"]);
 
 /** The agent whose session is opened ahead of the first question (see `AgentSession.prepare`). */
 export const PREPARED_AGENT = "model-api";
@@ -114,6 +122,12 @@ export class AgentSession {
 
 	constructor(private readonly o: SessionOptions) {}
 
+	/** What tells the agent which plugin is in view, for the agents that take it; undefined when none is. */
+	private inViewMeta(agent: string | null): Record<string, unknown> | undefined {
+		const plugin = agent && IN_VIEW_AGENTS.has(agent) ? this.o.inView?.() : null;
+		return plugin ? { toolbelt: { plugin } } : undefined;
+	}
+
 	/** Hears every update of the conversation's session while subscribed; returns the unsubscribe. */
 	listen(fn: (update: SessionUpdate) => void): () => void {
 		this.listeners.add(fn);
@@ -143,7 +157,7 @@ export class AgentSession {
 			this.told = true;
 			this.recap = null;
 			this.unused = false;
-			const { stopReason } = await client.prompt(sessionId, prompt);
+			const { stopReason } = await client.prompt(sessionId, prompt, this.inViewMeta(this.agentId));
 			this.chat.settle();
 			if (stopReason === "refusal") this.chat.system("The agent declined to answer.");
 			else if (stopReason === "max_tokens" || stopReason === "max_turn_requests") this.chat.system("The agent stopped before finishing: it reached its limit.");
@@ -345,6 +359,7 @@ export class AgentSession {
 			return null;
 		}
 		if (hello.protocolVersion !== 1) throw new Error(`${agent.name} speaks ACP ${hello.protocolVersion}; ToolBelt Assistant speaks ACP 1.`);
+		// A reopened session hears the plugin in view with its next question.
 		const meta = agent.id === "claude" ? CLAUDE_ISOLATION : undefined;
 		const key = this.o.agentKey?.() ?? null;
 		// The same agent can reopen its own session when it offers that; others get a recap.
@@ -364,7 +379,7 @@ export class AgentSession {
 			}
 			if (client.closed) throw new Error(`${agent.name} stopped while reopening the chat.`);
 		}
-		const { sessionId, modes } = await client.newSession(this.o.workdir, [toolbelt], meta);
+		const { sessionId, modes } = await client.newSession(this.o.workdir, [toolbelt], meta ?? this.inViewMeta(agent.id));
 		if (overtaken()) {
 			this.o.discarded?.(agent.id, sessionId);
 			client.close();

@@ -145,8 +145,10 @@ to it: on oMLX a new chat's first request takes about a second to start instead 
 
 After those comes the map of the plugin you're working in (ToolBelt 0.33.0's `read_map`: what its
 screens offer, about 2,500 tokens for OnTrack), so the model changes things without a call to
-find out how. A chat starts with the plugin the Direct agent last worked in, or the only one it
-may change things in. Maps stay when a long chat is summarized, and take at most a quarter of the
+find out how. A chat starts with the plugin you have open under the Assistant (ToolBelt 0.34.0
+says which), and takes up another's map when you ask something with another plugin open. With no
+plugin open (Settings, History) it starts with the plugin the Direct agent last worked in, or the
+only one it may change things in. Maps stay when a long chat is summarized, and take at most a quarter of the
 context.
 
 ## Claude Code on a local server

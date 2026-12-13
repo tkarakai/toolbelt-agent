@@ -4,11 +4,9 @@
 // in view, and a map the model read itself moves here when a summary would otherwise drop it.
 // Pure functions; agent.ts fetches the maps and decides when the prompt may change.
 
-/** A plugin's map as `read_map` gave it, and when. */
-export type PluginMap = { plugin: string; text: string; at: number };
+/** A plugin's map as `read_map` gave it. */
+export type PluginMap = { plugin: string; text: string };
 
-/** A kept map is read again when it's this old and the person isn't waiting (`ModelApiAgent.idle`). */
-export const MAP_REFRESH_MS = 5 * 60_000;
 /** How long a chat's start, or a question, waits for a map before going on without it. */
 export const MAP_WAIT_MS = 10_000;
 /** Maps kept at most: each is some 2,500 tokens of every request. */
@@ -83,14 +81,14 @@ export function mapsSection(maps: readonly PluginMap[]): string | undefined {
 
 /**
  * The maps in a section as it was shown (`mapsSection`'s text, with or without its tag): what a
- * reopened chat starts from. They count as old, so the next idle moment reads them again.
+ * reopened chat starts from.
  */
 export function shownMaps(section: string | undefined): PluginMap[] {
 	if (!section) return [];
 	const maps: PluginMap[] = [];
 	for (const part of section.replace(/\n<\/maps>\s*$/, "").split(/\n\n(?=# Map of )/).slice(1)) {
 		const plugin = mapPlugin(part);
-		if (plugin && !maps.some((m) => m.plugin === plugin)) maps.push({ plugin, text: part.trim(), at: 0 });
+		if (plugin && !maps.some((m) => m.plugin === plugin)) maps.push({ plugin, text: part.trim() });
 	}
 	return maps;
 }

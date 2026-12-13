@@ -62,6 +62,8 @@ const options: Omit<SessionOptions, "resolve"> = {
 	path: () => searchPath(),
 	changed,
 	log: (line) => console.error(`[agent] ${line}`),
+	// The plugin whose screen is under the window (capability `in-view`): null on Settings, History or an older ToolBelt.
+	inView: () => ctx?.inView?.plugin ?? null,
 	// A Model API session opened ahead of a question (or by Test) that was never asked anything.
 	discarded: (agentId, sessionId) => {
 		if (agentId === PREPARED_AGENT && /^[0-9a-f-]{36}$/.test(sessionId)) rmSync(join(data, "model-api", sessionId), { recursive: true, force: true });

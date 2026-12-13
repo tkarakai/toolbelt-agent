@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fitContext, isLocal, substitution, type Config } from "./config";
 import { IDLE_SUMMARY_SHARE, mapsRead, pruneStaleReads, reserveTokens, stable, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
 import { ALREADY_READ, CHANGING, NO_STEPS_LEFT, outOfSteps, ranOut, ROLE, toolsForModel } from "./prompt";
-import { fitMaps, MAP_REFRESH_MS, MAP_WAIT_MS, mapId, MAPS_SHARE, mapsSection, shownMaps, startingPlugin, type PluginMap } from "./maps";
+import { fitMaps, MAP_WAIT_MS, mapId, MAPS_SHARE, mapsSection, shownMaps, startingPlugin, type PluginMap } from "./maps";
 import { McpClient, type McpTool, type McpTransport } from "./mcp";
 import { piProvider, PROVIDER } from "./models";
 
@@ -71,8 +71,8 @@ type Chat = {
 	plugin: string | null;
 	/**
 	 * The maps' section of the system prompt as requests carry it. Set from `maps` only where the
-	 * prompt may change (`show`): when the chat opens, before a question, when a summary is
-	 * written and while the chat is idle. A changed prompt makes the server read the whole conversation again.
+	 * prompt may change (`show`): when the chat opens, before a question and when a summary is
+	 * written. A changed prompt makes the server read the whole conversation again.
 	 */
 	shown: string | undefined;
 	/** A reopened chat that hasn't taken up the maps its prompt had yet. */
@@ -246,8 +246,6 @@ export class ModelApiAgent {
 		if (chat.idling) return chat.idling;
 		if (chat.report) return { summarized: false, tokens: chat.tokens };
 		chat.idling = (async (): Promise<IdleResult> => {
-			// Before a summary, so the prompt the warm-up caches has the maps as the next question will.
-			await this.refresh(chat);
 			const tokens = chat.tokens;
 			if (chat.report || tokens < IDLE_SUMMARY_SHARE * this.config.context) return { summarized: false, tokens };
 			const started = Date.now();
@@ -497,7 +495,7 @@ export class ModelApiAgent {
 			this.o.log?.(`no map of ${plugin}: ${r ? r.text.split("\n")[0] || "empty" : "ToolBelt took too long"}`);
 			return null;
 		}
-		return { plugin, text: r.text, at: Date.now() };
+		return { plugin, text: r.text };
 	}
 
 	/** `plugin` is in view: its map is read and kept. Without one (none in view, or no map) nothing changes. */
@@ -512,7 +510,7 @@ export class ModelApiAgent {
 
 	/** The kept map of `plugin` follows a newer one the model just read. A map it doesn't keep stays in the conversation. */
 	private learn(chat: Chat, plugin: string, text: string) {
-		chat.maps = chat.maps.map((m) => (m.plugin === plugin ? { plugin, text, at: Date.now() } : m));
+		chat.maps = chat.maps.map((m) => (m.plugin === plugin ? { plugin, text } : m));
 	}
 
 	/**
@@ -521,24 +519,7 @@ export class ModelApiAgent {
 	 * summary anyway, so this costs no extra pass over the conversation.
 	 */
 	private keep(chat: Chat, messages: readonly import("@earendil-works/pi-ai").Message[]) {
-		for (const { plugin, text } of mapsRead(messages)) chat.maps = [...chat.maps.filter((m) => m.plugin !== plugin), { plugin, text, at: Date.now() }];
-		this.show(chat);
-	}
-
-	/**
-	 * Reads again the kept maps older than `MAP_REFRESH_MS`, while the person isn't waiting: a map
-	 * changes when the plugin's labels, settings or version do. One that can't be read is kept as it is.
-	 */
-	private async refresh(chat: Chat) {
-		const now = Date.now();
-		for (const old of chat.maps.filter((m) => now - m.at >= MAP_REFRESH_MS)) {
-			const map = await this.map(chat, old.plugin);
-			// A question came meanwhile: its prompt stays as it is.
-			if (chat.report) return;
-			if (!map) continue;
-			if (map.text !== old.text) this.o.log?.(`map of ${old.plugin} changed (${mapId(old.text) ?? "no id"} → ${mapId(map.text) ?? "no id"})`);
-			chat.maps = chat.maps.map((m) => (m.plugin === old.plugin ? map : m));
-		}
+		for (const { plugin, text } of mapsRead(messages)) chat.maps = [...chat.maps.filter((m) => m.plugin !== plugin), { plugin, text }];
 		this.show(chat);
 	}
 
@@ -550,7 +531,7 @@ export class ModelApiAgent {
 
 	/**
 	 * The maps' section for a request. A reopened chat first takes up the maps its prompt had
-	 * (`shown`, as pi-durable replays it): they're kept as they were, and read again when it's idle.
+	 * (`shown`, as pi-durable replays it): they're kept as they were.
 	 */
 	private restore(chat: Chat, shown: string | undefined): string | undefined {
 		if (chat.restoring) {

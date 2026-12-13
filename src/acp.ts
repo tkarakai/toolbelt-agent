@@ -108,8 +108,8 @@ export class AcpClient {
 		return this.request<unknown>("session/set_mode", { sessionId, modeId });
 	}
 
-	prompt(sessionId: string, prompt: ContentBlock[]) {
-		return this.request<{ stopReason: StopReason }>("session/prompt", { sessionId, prompt });
+	prompt(sessionId: string, prompt: ContentBlock[], meta?: Record<string, unknown>) {
+		return this.request<{ stopReason: StopReason }>("session/prompt", { sessionId, prompt, ...(meta ? { _meta: meta } : {}) });
 	}
 
 	/** An extension method the agent offers (ACP's `_`-prefixed methods), such as `_toolbelt/probe`. */
