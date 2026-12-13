@@ -5,11 +5,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import { CompactionTask, createRegistry, defineExtension, defineTool, GenerationTask, Harness, hook, LiveDoc, MemoryStorage, section, type Conversation } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fitContext, isLocal, substitution, type Config } from "./config";
-import { IDLE_SUMMARY_SHARE, pruneStaleReads, reserveTokens, stable, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
+import { IDLE_SUMMARY_SHARE, mapsRead, pruneStaleReads, reserveTokens, stable, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
 import { ALREADY_READ, CHANGING, NO_STEPS_LEFT, outOfSteps, ranOut, ROLE, toolsForModel } from "./prompt";
+import { fitMaps, MAP_REFRESH_MS, MAP_WAIT_MS, mapId, MAPS_SHARE, mapsSection, shownMaps, startingPlugin, type PluginMap } from "./maps";
 import { McpClient, type McpTool, type McpTransport } from "./mcp";
 import { piProvider, PROVIDER } from "./models";
 
@@ -62,15 +63,32 @@ type Chat = {
 	compacting: boolean;
 	/** An idle summary (and the warm-up after it) in progress. */
 	idling: Promise<IdleResult> | null;
+	/** ToolBelt offers `read_map` (0.33.0 and newer): without it no map is kept. */
+	mapped: boolean;
+	/** The plugin maps kept for this chat, oldest first (`maps.ts`). */
+	maps: PluginMap[];
+	/** The plugin in view: its map is the last to make room for others. */
+	plugin: string | null;
+	/**
+	 * The maps' section of the system prompt as requests carry it. Set from `maps` only where the
+	 * prompt may change (`show`): when the chat opens, before a question, when a summary is
+	 * written and while the chat is idle. A changed prompt makes the server read the whole conversation again.
+	 */
+	shown: string | undefined;
+	/** A reopened chat that hasn't taken up the maps its prompt had yet. */
+	restoring: boolean;
 };
 
 /** What an idle check did: summarized the chat (how long it took), and warmed the server's cache after. */
 export type IdleResult = { summarized: boolean; ms?: number; warmed?: boolean; tokens: number };
 
 /** Added to a failed call's message when the model makes the same call again. */
-export const REPEATED = "You made this exact call before and it failed with the message above, so it wasn't sent again. Change what the message says is wrong (names and values exactly as the message or read_screen lists them), or tell the person what's in the way.";
+export const REPEATED = "You made this exact call before and it failed with the message above, so it wasn't sent again. Change what the message says is wrong (names and values exactly as the message, the plugin's map or read_screen gives them), or tell the person what's in the way.";
 
 export { stable };
+
+/** The file, beside the chats' folders, that names the plugin a chat last worked in. */
+export const LAST_PLUGIN = "last-plugin";
 
 /** How many calls that repeat one an answer may make before it's stopped. */
 export const MAX_REPEATS = 2;
@@ -82,12 +100,15 @@ export class ModelApiAgent {
 
 	/** The context size, once the server's window for the model is known (`fitContext`). */
 	private fitted: Promise<void> | null = null;
+	/** The plugin a chat last named in a call: what the next new chat starts with the map of (`startingPlugin`). */
+	private lastPlugin: string | null | undefined;
 
 	constructor(private config: Config, private readonly o: { version: string; log?: (line: string) => void }) {}
 
-	async newSession(mcp: McpStarter): Promise<string> {
+	/** `plugin`: the plugin the person has open, when the client says (its map is kept in the system prompt). */
+	async newSession(mcp: McpStarter, plugin?: string): Promise<string> {
 		const id = crypto.randomUUID();
-		await this.open(id, mcp, true);
+		await this.open(id, mcp, true, plugin);
 		return id;
 	}
 
@@ -115,7 +136,8 @@ export class ModelApiAgent {
 		return history;
 	}
 
-	async prompt(id: string, text: string, report: (u: Update) => void): Promise<StopReason> {
+	/** `plugin`: the plugin the person has open now, when the client says. */
+	async prompt(id: string, text: string, report: (u: Update) => void, plugin?: string): Promise<StopReason> {
 		const chat = this.chats.get(id);
 		if (!chat) throw new Error("Unknown chat.");
 		if (chat.report) throw new Error("Still answering the last message.");
@@ -129,6 +151,9 @@ export class ModelApiAgent {
 		chat.changes = 0;
 		chat.wrapping = false;
 		try {
+			// Another plugin is in view: its map, before the question is asked.
+			if (plugin && plugin !== chat.plugin) await this.view(chat, plugin);
+			this.show(chat);
 			const submission = await chat.root.submit({ type: "input", content: text }, context);
 			const settled = await submission.wait(context);
 			// What the watch hasn't delivered yet: the end of the answer.
@@ -219,9 +244,12 @@ export class ModelApiAgent {
 		const chat = this.chats.get(id);
 		if (!chat) throw new Error("Unknown chat.");
 		if (chat.idling) return chat.idling;
-		if (chat.report || chat.tokens < IDLE_SUMMARY_SHARE * this.config.context) return { summarized: false, tokens: chat.tokens };
-		const tokens = chat.tokens;
+		if (chat.report) return { summarized: false, tokens: chat.tokens };
 		chat.idling = (async (): Promise<IdleResult> => {
+			// Before a summary, so the prompt the warm-up caches has the maps as the next question will.
+			await this.refresh(chat);
+			const tokens = chat.tokens;
+			if (chat.report || tokens < IDLE_SUMMARY_SHARE * this.config.context) return { summarized: false, tokens };
 			const started = Date.now();
 			const task = await chat.root.compact(undefined, context);
 			const { outcome } = (await chat.harness.waitForTask(task, context)).state as { outcome: { status: string; result?: { submissionId?: string } } };
@@ -298,7 +326,7 @@ export class ModelApiAgent {
 		this.chats.clear();
 	}
 
-	private async open(id: string, start: McpStarter, fresh: boolean) {
+	private async open(id: string, start: McpStarter, fresh: boolean, plugin?: string) {
 		this.fitted ??= fitContext(this.config).then((context) => {
 			if (context !== this.config.context) this.o.log?.(`context: ${context} tokens (the server's window for ${this.config.model})`);
 			this.config = { ...this.config, context };
@@ -313,7 +341,10 @@ export class ModelApiAgent {
 			throw new Error(`Couldn't reach ToolBelt: ${(e as Error).message}`);
 		}
 		const tools = await mcp.tools();
-		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, failed: new Map<string, string>(), read: new Set<string>(), repeats: 0, gaveUp: null, changes: 0, wrapping: false, substituted: null, tokens: 0, compacting: false, idling: null } as unknown as Chat;
+		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, failed: new Map<string, string>(), read: new Set<string>(), repeats: 0, gaveUp: null, changes: 0, wrapping: false, substituted: null, tokens: 0, compacting: false, idling: null, mapped: tools.some((t) => t.name === "read_map"), maps: [], plugin: null, shown: undefined, restoring: !fresh } as unknown as Chat;
+		// A new chat starts with the map of the plugin in view; a reopened one with the maps it had (`restore`).
+		if (fresh) await this.view(chat, plugin ?? startingPlugin(mcp.instructions, this.last()));
+		this.show(chat);
 		// The same for every chat, so the server's prompt cache serves it to each new chat too. The
 		// time isn't here: every message says when it was sent (the plugin's `sentAt`).
 		const sections = [
@@ -322,6 +353,9 @@ export class ModelApiAgent {
 			section("toolbelt", () => mcp.instructions || "ToolBelt's tools read what the person's ToolBelt plugins show, and act where the person lets agents act, asking them first."),
 			// Not "instructions": pi-durable keeps that key for an agent's own and refuses the extension.
 			...(c.instructions ? [section("person", () => c.instructions)] : []),
+			// Last, since it's the part that differs between chats and changes within one: what's before
+			// it stays in the server's cache.
+			section("maps", (input) => this.restore(chat, (input as { shown?: Record<string, string> }).shown?.maps)),
 		];
 		const registry = createRegistry();
 		const hooks = [
@@ -341,6 +375,8 @@ export class ModelApiAgent {
 				beforeCompact: async (compaction, api, ctx) => {
 					// Stopped with its compaction (a cancelled turn aborts it), so the server stops writing it.
 					const signal = (api as { signal?: AbortSignal }).signal ?? ctx.abortSignal;
+					// The maps the model read in what the summary replaces stay, in the system prompt.
+					this.keep(chat, compaction.messages);
 					const summary = await this.summarize(compaction.messages, signal).catch(() => undefined);
 					return summary ? { kind: "summary" as const, summary } : undefined;
 				},
@@ -441,9 +477,109 @@ export class ModelApiAgent {
 					chat.changes++;
 				}
 				else chat.read.add(key);
+				if (typeof input.plugin === "string") {
+					this.remember(input.plugin);
+					// A newer map than the one kept: the kept one follows it, from the next question on.
+					if (t.name === "read_map") this.learn(chat, input.plugin, r.text);
+				}
 				return { output: [{ type: "text" as const, text: r.text }] };
 			},
 		});
+	}
+
+	/** Reads a plugin's map; null when ToolBelt has no `read_map`, refuses or takes longer than `MAP_WAIT_MS`. */
+	private async map(chat: Chat, plugin: string): Promise<PluginMap | null> {
+		if (!chat.mapped) return null;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), MAP_WAIT_MS)));
+		const r = await Promise.race([chat.mcp.call("read_map", { plugin }), late]).finally(() => clearTimeout(timer));
+		if (!r || r.isError || !r.text.trim()) {
+			this.o.log?.(`no map of ${plugin}: ${r ? r.text.split("\n")[0] || "empty" : "ToolBelt took too long"}`);
+			return null;
+		}
+		return { plugin, text: r.text, at: Date.now() };
+	}
+
+	/** `plugin` is in view: its map is read and kept. Without one (none in view, or no map) nothing changes. */
+	private async view(chat: Chat, plugin: string | null) {
+		if (!plugin) return;
+		const map = await this.map(chat, plugin);
+		if (!map) return;
+		chat.plugin = plugin;
+		chat.maps = [...chat.maps.filter((m) => m.plugin !== plugin), map];
+		this.o.log?.(`map of ${plugin} (${mapId(map.text) ?? "no id"}, ${map.text.length} characters) is in the system prompt`);
+	}
+
+	/** The kept map of `plugin` follows a newer one the model just read. A map it doesn't keep stays in the conversation. */
+	private learn(chat: Chat, plugin: string, text: string) {
+		chat.maps = chat.maps.map((m) => (m.plugin === plugin ? { plugin, text, at: Date.now() } : m));
+	}
+
+	/**
+	 * A summary is about to replace `messages`: the maps the model read in them are kept from here on
+	 * (the newest read of each plugin), so it needn't read them again. The prompt changes with the
+	 * summary anyway, so this costs no extra pass over the conversation.
+	 */
+	private keep(chat: Chat, messages: readonly import("@earendil-works/pi-ai").Message[]) {
+		for (const { plugin, text } of mapsRead(messages)) chat.maps = [...chat.maps.filter((m) => m.plugin !== plugin), { plugin, text, at: Date.now() }];
+		this.show(chat);
+	}
+
+	/**
+	 * Reads again the kept maps older than `MAP_REFRESH_MS`, while the person isn't waiting: a map
+	 * changes when the plugin's labels, settings or version do. One that can't be read is kept as it is.
+	 */
+	private async refresh(chat: Chat) {
+		const now = Date.now();
+		for (const old of chat.maps.filter((m) => now - m.at >= MAP_REFRESH_MS)) {
+			const map = await this.map(chat, old.plugin);
+			// A question came meanwhile: its prompt stays as it is.
+			if (chat.report) return;
+			if (!map) continue;
+			if (map.text !== old.text) this.o.log?.(`map of ${old.plugin} changed (${mapId(old.text) ?? "no id"} → ${mapId(map.text) ?? "no id"})`);
+			chat.maps = chat.maps.map((m) => (m.plugin === old.plugin ? map : m));
+		}
+		this.show(chat);
+	}
+
+	/** Puts the kept maps that fit into the system prompt, from the next request on. */
+	private show(chat: Chat) {
+		chat.maps = fitMaps(chat.maps, Math.floor(this.config.context * 4 * MAPS_SHARE), chat.plugin);
+		chat.shown = mapsSection(chat.maps);
+	}
+
+	/**
+	 * The maps' section for a request. A reopened chat first takes up the maps its prompt had
+	 * (`shown`, as pi-durable replays it): they're kept as they were, and read again when it's idle.
+	 */
+	private restore(chat: Chat, shown: string | undefined): string | undefined {
+		if (chat.restoring) {
+			chat.restoring = false;
+			if (!chat.maps.length && chat.mapped) {
+				chat.maps = shownMaps(shown);
+				chat.plugin = chat.maps.at(-1)?.plugin ?? null;
+				this.show(chat);
+			}
+		}
+		return chat.shown;
+	}
+
+	/** The plugin the Direct agent last worked in, kept with its chats. */
+	private last(): string | null {
+		if (this.lastPlugin !== undefined) return this.lastPlugin;
+		this.lastPlugin = null;
+		try {
+			if (this.config.state) this.lastPlugin = readFileSync(join(this.config.state, LAST_PLUGIN), "utf8").trim().slice(0, 200) || null;
+		} catch {}
+		return this.lastPlugin;
+	}
+
+	private remember(plugin: string) {
+		if (this.last() === plugin) return;
+		this.lastPlugin = plugin;
+		try {
+			if (this.config.state) writeFileSync(join(this.config.state, LAST_PLUGIN), plugin);
+		} catch {}
 	}
 
 	/**

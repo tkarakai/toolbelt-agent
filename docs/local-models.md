@@ -143,6 +143,12 @@ mistyped name both stopped with the explanation; the right name worked.
 Each new chat starts with the same instructions and tools, so the server's prompt cache serves them
 to it: on oMLX a new chat's first request takes about a second to start instead of 4–5 s.
 
+After those comes the map of the plugin you're working in (ToolBelt 0.33.0's `read_map`: what its
+screens offer, about 2,500 tokens for OnTrack), so the model changes things without a call to
+find out how. A chat starts with the plugin the Direct agent last worked in, or the only one it
+may change things in. Maps stay when a long chat is summarized, and take at most a quarter of the
+context.
+
 ## Claude Code on a local server
 
 Open **Claude Code** in the agents list and fill in its **Environment**:

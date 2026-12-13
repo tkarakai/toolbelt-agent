@@ -81,7 +81,32 @@ export function pruneStaleReads(messages: readonly Message[]): Message[] {
 	return (changed ? out : messages) as Message[];
 }
 
-/** The conversation as a plain transcript for the summarizer: tool results cut short, thinking left out. */
+/**
+ * The plugin maps the model read itself (`read_map` with a plugin, answered), oldest first. When a
+ * summary replaces these messages, the agent moves the maps into the system prompt (`maps.ts`):
+ * a summary can't hold one, and without it the model reads the map again.
+ */
+export function mapsRead(messages: readonly Message[]): { plugin: string; text: string }[] {
+	const asked = new Map<string, string>(); // tool call id → plugin
+	const maps: { plugin: string; text: string }[] = [];
+	for (const m of messages as AnyMessage[]) {
+		if (m.role === "assistant" && Array.isArray(m.content)) {
+			for (const b of m.content as Block[]) {
+				const plugin = (b.arguments as { plugin?: unknown } | undefined)?.plugin;
+				if (b.type === "toolCall" && b.name === "read_map" && b.id && typeof plugin === "string") asked.set(b.id, plugin);
+			}
+		} else if (m.role === "toolResult" && m.toolCallId && !m.isError && asked.has(m.toolCallId)) {
+			const text = typeof m.content === "string" ? m.content : Array.isArray(m.content) ? (m.content as Block[]).filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n") : "";
+			if (text.trim()) maps.push({ plugin: asked.get(m.toolCallId)!, text });
+		}
+	}
+	return maps;
+}
+
+/** What the summarizer reads in place of a plugin's map: the agent keeps maps itself. */
+export const MAP_LEFT_OUT = "(the plugin's map: the assistant keeps it whole, so leave it out)";
+
+/** The conversation as a plain transcript for the summarizer: tool results cut short (a plugin's map left out), thinking left out. */
 export function transcript(messages: readonly Message[]): string {
 	const lines: string[] = [];
 	const text = (c: unknown) => (typeof c === "string" ? c : Array.isArray(c) ? (c as Block[]).filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n") : "");
@@ -92,7 +117,7 @@ export function transcript(messages: readonly Message[]): string {
 			if (said) lines.push(`Assistant: ${said}`);
 			if (Array.isArray(m.content)) for (const b of m.content as Block[]) if (b.type === "toolCall") lines.push(`Assistant called ${b.name}(${JSON.stringify(b.arguments ?? {}).slice(0, 300)})`);
 		} else if (m.role === "toolResult") {
-			const r = text(m.content).replace(/\s+/g, " ");
+			const r = m.toolName === "read_map" && !m.isError && text(m.content).startsWith("# Map of ") ? MAP_LEFT_OUT : text(m.content).replace(/\s+/g, " ");
 			lines.push(`${m.toolName ?? "tool"} returned: ${r.length > 600 ? `${r.slice(0, 600)}…` : r}`);
 		}
 	}

@@ -13,7 +13,7 @@ function hasToolResult(body: any): boolean {
 	return /"role":"tool"|function_call_output|"tool_result"/.test(text);
 }
 
-export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: number; noTools?: boolean; respondAs?: string; /** Over the chat API: ask for the tool this many times before answering. */ toolRounds?: number; /** Over the chat API: each call reads another plugin, so none repeats one. */ distinct?: boolean; /** Over the chat API, when the request says the steps ran out: answer (default), or call a tool anyway. */ wrap?: "answer" | "tools"; wrapAnswer?: string } = {}) {
+export function fakeModelServer(o: { /** Over the chat API: the tool the model asks for (`read_screen` by default). */ tool?: string; /** Over the chat API: the tokens an answer says its request took. */ tokens?: number; answer?: string; fail?: number; delayMs?: number; noTools?: boolean; respondAs?: string; /** Over the chat API: ask for the tool this many times before answering. */ toolRounds?: number; /** Over the chat API: each call reads another plugin, so none repeats one. */ distinct?: boolean; /** Over the chat API, when the request says the steps ran out: answer (default), or call a tool anyway. */ wrap?: "answer" | "tools"; wrapAnswer?: string } = {}) {
 	const seen: Seen[] = [];
 	const plain = o.answer ?? "You have 2 tasks due today.";
 	const server = Bun.serve({
@@ -34,7 +34,11 @@ export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: n
 			const rounds = (JSON.stringify(body?.messages ?? []).match(/"role":"tool"/g) ?? []).length;
 			// The plugin says the steps ran out at the end of the request (`outOfSteps`).
 			const wrapping = /can't call tools now/.test(JSON.stringify((body?.messages ?? []).at(-1) ?? {}));
-			const done = wrapping ? o.wrap !== "tools" : o.noTools || (o.toolRounds ? rounds >= o.toolRounds : hasToolResult(body));
+			// A request without tools is the summarizer's: it gets text. Otherwise a tool is asked for once
+			// per question (or `toolRounds` times), then the answer follows.
+			const asked = (body?.messages ?? []).findLastIndex((m: any) => m.role === "user");
+			const answeredNow = (body?.messages ?? []).slice(asked + 1).some((m: any) => m.role === "tool");
+			const done = wrapping ? o.wrap !== "tools" : o.noTools || !body?.tools?.length && url.pathname.endsWith("/chat/completions") || (o.toolRounds ? rounds >= o.toolRounds : o.tool ? answeredNow : hasToolResult(body));
 			const answer = wrapping ? (o.wrapAnswer ?? "I read 3 screens; 2 are left. Want me to carry on?") : plain;
 			const args = o.distinct ? `{"plugin":"ontrack-${rounds}"}` : '{"plugin":"ontrack"}';
 			if (url.pathname.endsWith("/chat/completions")) {
@@ -45,10 +49,10 @@ export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: n
 							? [
 									{ ...base, choices: [{ index: 0, delta: { role: "assistant", content: answer.slice(0, 9) } }] },
 									{ ...base, choices: [{ index: 0, delta: { content: answer.slice(9) } }] },
-									{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 50, completion_tokens: 8, total_tokens: 58 } },
+									{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: (o.tokens ?? 58) - 8, completion_tokens: 8, total_tokens: o.tokens ?? 58 } },
 								]
 							: [
-									{ ...base, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "t1", type: "function", function: { name: "read_screen", arguments: "" } }] } }] },
+									{ ...base, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "t1", type: "function", function: { name: o.tool ?? "read_screen", arguments: "" } }] } }] },
 									{ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args } }] } }] },
 									{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 40, completion_tokens: 5, total_tokens: 45 } },
 								],
@@ -113,6 +117,41 @@ export function fakeModelServer(o: { answer?: string; fail?: number; delayMs?: n
 		},
 	});
 	return { url: `http://127.0.0.1:${server.port}/v1`, seen, stop: () => server.stop(true) };
+}
+
+/** A plugin's map as ToolBelt's `read_map` writes it: the plugin on its first line, the map's id on its second. */
+export function fakeMap(plugin: string, name: string, id: string, body = "## Screen \"tasks\": Tasks\nToolbar actions: New task… (opens a dialog: Title (text); Due (a date))"): string {
+	return `# Map of ${name} (plugin "${plugin}") 1.0.0. What it's for.\nMap ${id}: it stays right until this plugin's labels, settings or version change.\nHow to change things: change.\n\n${body}`;
+}
+
+/**
+ * ToolBelt's MCP server with maps (ToolBelt 0.33.0 and newer), in memory: `read_screen`, `read_map`
+ * and `change`, and instructions that end with the plugins. `maps` gives each plugin's map as it is
+ * now (change it to change the map); a plugin without one is refused.
+ */
+export function fakeMapMcp(calls: { name: string; args: any }[], maps: Record<string, string>, plugins = "- ontrack (OnTrack): Tasks. You can read and act. Screens: tasks (default)."): () => McpTransport {
+	return () => {
+		let onLine: (line: string) => void = () => {};
+		const reply = (id: unknown, result: unknown) => queueMicrotask(() => onLine(JSON.stringify({ jsonrpc: "2.0", id, result })));
+		const plugin = { type: "object", properties: { plugin: { type: "string" } } };
+		return {
+			write(line) {
+				const m = JSON.parse(line);
+				if (m.method === "initialize") reply(m.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "toolbelt" }, instructions: `ToolBelt shows the person's plugins. A map you already have needs no read_map.\n\nPlugins now:\n${plugins}` });
+				else if (m.method === "tools/list") reply(m.id, { tools: ["read_map", "read_screen", "change"].map((name) => ({ name, description: name, inputSchema: plugin })) });
+				else if (m.method === "tools/call") {
+					calls.push({ name: m.params.name, args: m.params.arguments });
+					const map = maps[m.params.arguments?.plugin];
+					if (m.params.name !== "read_map") reply(m.id, { content: [{ type: "text", text: "OnTrack · Today: Budget review (due 3 PM)" }] });
+					else reply(m.id, map ? { content: [{ type: "text", text: map }] } : { content: [{ type: "text", text: `No plugin "${m.params.arguments?.plugin}" is available to agents.` }], isError: true });
+				}
+			},
+			listen(l) {
+				onLine = l;
+			},
+			close() {},
+		};
+	};
 }
 
 /**

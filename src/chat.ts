@@ -14,8 +14,12 @@ const DETAIL_LIMIT = 4000;
 
 /** What a tool call shows while ToolBelt waits for the person to answer its approval dialog. */
 export const WAITING = "Waiting for your approval in ToolBelt";
-/** ToolBelt's tools that may ask the person first (a change, something outside ToolBelt, or showing a screen without a grant). */
-export const APPROVAL_TOOLS = new Set(["run_action", "fill_form", "show_screen"]);
+/**
+ * ToolBelt's tools that may ask the person first (a change, something outside ToolBelt, or showing a
+ * screen without a grant). `change` is the one ToolBelt lists; the three it replaced still run when
+ * an agent calls them by name.
+ */
+export const APPROVAL_TOOLS = new Set(["change", "run_action", "fill_form", "run_batch", "show_screen"]);
 
 /** The waiting message an update relays from ToolBelt's MCP progress (`_meta.toolbelt.progress`), if any. */
 function progressOf(update: unknown): string | null {

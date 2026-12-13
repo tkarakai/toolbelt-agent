@@ -9,7 +9,12 @@ approvals and audit log.
 
 Toolbelt launches the bundled `index.js` with Bun. The plugin uses the public `@toolbelt/sdk`
 package over JSON lines on stdin/stdout; stderr is diagnostic output (agent stderr is relayed to it
-prefixed `[agent]`). The manifest declares protocol 3 (ToolBelt 0.10.0, SDK 0.8.0), `floating`
+prefixed `[agent]`). The manifest declares protocol 3 (ToolBelt 0.10.0, SDK 0.8.0). What agents are told
+(`PREAMBLE`, the Direct agent's `ROLE` and its maps) is written for the agent interface of
+ToolBelt 0.33.0 (`read_map`, `change`): an older ToolBelt has neither tool, and the Direct agent
+keeps no maps there. `requires.host` doesn't say so yet: the SDK's packager refuses a manifest that asks for a
+newer ToolBelt than the pinned SDK was released with, so it's raised when an SDK released with
+that ToolBelt is pinned. The manifest also declares `floating`
 (shortcut K), no screens, capabilities `ui.floating`, `ui.collapsible-cards` and `secrets`
 (required), and `ui.voice`, `ui.conversation-more`, `ui.floating-meter` and
 `ui.conversation-steps` (optional: ToolBelt 0.13.0), platform `darwin-arm64` (voice ships
@@ -139,12 +144,14 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     `TOOLBELT_MODEL_API_*` variables. Each call asks for progress (`_meta.progressToken`);
     ToolBelt's progress while the call waits for the person's approval is reported as a
     `tool_call_update` with `_meta.toolbelt.progress`.
-  - The system prompt is the plugin's `ROLE`, ToolBelt's MCP instructions and the person's instructions, the same for
-    every chat so the server's prompt cache serves it (and the tools after it) to each new chat.
+  - The system prompt is the plugin's `ROLE`, ToolBelt's MCP instructions (which end with the
+    plugins the agent may use, "Plugins now:") and the person's instructions, the same for
+    every chat so the server's prompt cache serves it (and the tools after it) to each new chat,
+    and then the chat's plugin maps (below), the only part that differs between chats.
     Nothing time-dependent goes in it: each message carries when it was sent (`sentAt`). It
     starts with `ROLE` (`prompt.ts`): who the assistant is, how to work (no words before or
     between tool calls, as few calls as it takes, one read with several filter values rather than a
-    read per value, `rows` for the same action on several rows, a create made at once with its
+    read per value, `rows` to `change` for the same action on several rows, a create made at once with its
     values rather than after studying other rows, independent calls together in one step, no read
     to check a change, a row named by the
     person's words and not by a remembered id, ask when words fit several rows; what else the
@@ -185,12 +192,57 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
 - **A read isn't repeated** (`Chat.read`, `ALREADY_READ`): a read-only call made again with the
   same arguments, while one prompt is answered and nothing was changed since, isn't sent: it
   fails with `ALREADY_READ`, which tells the model to use the result it has. A change
-  (`run_action`, `fill_form`) and the next prompt start over.
+  (`CHANGING`: `change`, and `run_action`, `fill_form` and `run_batch`, which ToolBelt no longer
+  lists but still runs) and the next prompt start over.
 - **An answer that keeps repeating is stopped** (`repeated`, `MAX_REPEATS`): past two calls that
   weren't sent (a failed call again, or a read again), the model isn't going to change course: it
   repeats to its step limit, each call a wait, and then answers nothing. The run is aborted and
   the person gets one sentence instead (`Chat.gaveUp`): what ToolBelt refused, in its words, or
   that the answer got stuck. The prompt ends as `end_turn`.
+- **Plugin maps** (`maps.ts`; `view`, `keep`, `refresh`, `show` and `restore` in `agent.ts`).
+  ToolBelt's `read_map` gives a plugin's interaction map: its screens and filters, each action
+  and which rows offer it, the dialogs actions open with their fields, and a row's fields (about
+  10 KB for OnTrack). With the map in the system prompt the model changes things without a call to
+  learn what a plugin offers: on ToolBelt's 24 action cases, three runs each with Qwen 3.8 27B,
+  69 of 72 passed at 1.9 calls a conversation with the map in the prompt, and 64 of 72 at 3.0
+  calls when the model read it itself.
+  - *The section.* The maps are the system prompt's last section (`maps`: `MAPS_INTRO`, then
+    each map whole), after everything that is the same for every chat. Requests carry
+    `Chat.shown`, which is set from the kept maps (`Chat.maps`) only where the prompt may change:
+    when the chat opens, before a question, when a summary is written and when the chat is idle.
+    Never in the middle of an answer: a changed system prompt makes the server read the whole
+    conversation again.
+  - *The plugin in view.* A new chat reads the map of one plugin before its first question
+    (`MAP_WAIT_MS`, 10 s, then it goes on without). Which one: the plugin the client names in
+    `_meta.toolbelt.plugin` of `session/new`, else `startingPlugin`: the plugin a chat last named
+    in a call (`STATE/last-plugin`, written by `remember`) if ToolBelt's instructions still list
+    it, else the only plugin the agent can act in, else the only plugin. Otherwise none: the
+    model has `read_map`. `session/prompt` takes `_meta.toolbelt.plugin` too: another plugin than
+    the chat's has its map read before the question is asked, and both are kept. **The plugin
+    doesn't send either yet**: neither the SDK nor ToolBelt's agent interface says which plugin's
+    screen the person has open under the floating window, so today a chat starts from
+    `startingPlugin` and its plugin in view never changes. When ToolBelt says it, `AgentSession`
+    passes it in those two places.
+  - *Through summaries.* The system prompt isn't part of what a summary replaces: pi-durable
+    renders the sections again before each request and writes them whole after a compaction, so a
+    kept map stays as it is. A map the model read itself (`read_map` with a plugin) is a tool
+    result, which a summary would cut to nothing: the `beforeCompact` hook finds the maps in the
+    messages the summary replaces (`mapsRead`) and keeps them (`keep`), so they're in the prompt
+    from the request after the summary, which reads the whole prompt anyway. The summarizer's
+    transcript gets `MAP_LEFT_OUT` in a map's place.
+  - *Room.* At most `MAX_MAPS` (3) and `MAPS_SHARE` (a quarter) of the context together, counted
+    as four characters a token (`fitMaps`): the map kept longest goes first, the plugin in view's
+    last, and a map too long on its own isn't kept.
+  - *Staying right.* A map's second line carries an id that changes when the plugin's labels,
+    settings or version change what it says (`mapId`). Maps aren't read per question: on
+    `_toolbelt/idle`, before any summary, the kept maps older than `MAP_REFRESH_MS` (5 minutes) are
+    read again (`refresh`; ToolBelt caches a map for 30 s), and a changed one replaces the kept one
+    from the next question on. A question asked meanwhile keeps its prompt. When the model reads
+    the map of a plugin whose map is kept, the kept one follows it (`learn`).
+  - *Reopened chats* take up the maps their prompt had (`restore`, from the sections pi-durable
+    replays; `shownMaps` splits them by their first lines) as old ones, so the next idle moment
+    reads them again.
+  - A ToolBelt without `read_map` in its tool list gets no maps (`Chat.mapped`).
 - **Long chats** (`context.ts`, hooks installed with the tools). The aim is that a summary never
   happens while the person waits, and costs little when it does:
   - *Superseded screen reads* (`pruneStaleReads`, a `beforeRequest` hook): a request leaves out a
@@ -211,8 +263,8 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     answer. A summary keeps an eighth of the context verbatim (`keepRecentTokens`). A cancelled turn
     aborts a compaction in progress, and its summary request with it.
   - *Short summaries* (a `beforeCompact` hook, `summarize`): at most `SUMMARY_TOKENS` (600) from a
-    plain transcript of the leaner context (`transcript`: tool results cut to 600 characters,
-    thinking left out) with `SUMMARY_PROMPT`, by `SUMMARY_MODEL` when set. The prompt asks first
+    plain transcript of the leaner context (`transcript`: tool results cut to 600 characters, a plugin's map
+    left out, thinking left out) with `SUMMARY_PROMPT`, by `SUMMARY_MODEL` when set. The prompt asks first
     for what the person said, decided or was told, with figures exactly as given, then for the
     changes made, and for rows by their titles, never an id alone: after a summary that kept ids,
     a model changed the wrong row from an id it remembered. A failure lets pi-durable
@@ -297,11 +349,12 @@ ignored (agents that log to stdout).
   "(Sent Friday, November 27, 2026 at 2:03 PM, Europe/Budapest.)"), since a chat can be picked up
   again days later.
 - Permission requests are allowed (`allow_once`) only for Toolbelt's MCP tools
-  (`mcp__toolbelt__<tool>` or `toolbelt.<tool>`, any tool name: `run_action` and `fill_form`
+  (`mcp__toolbelt__<tool>` or `toolbelt.<tool>`, any tool name: `change`
   included) and refused otherwise, with a line in the chat. Toolbelt's own access levels, grants
   and approvals still apply to the allowed ones.
-- `PREAMBLE` agrees with ToolBelt's MCP server instructions: it lists the reading tools,
-  `run_action` and `fill_form`, says that changes ask the person in ToolBelt and wait up to a
+- `PREAMBLE` agrees with ToolBelt's MCP server instructions: it lists the reading tools with
+  `read_map` (the plugins, and a plugin's map, read once before the first change in it) and
+  `change`, says that changes ask the person in ToolBelt and wait up to a
   minute, to make them only when the person asked or agreed and never to retry a refusal, and that
   other plugins are read-only.
 - **Waiting for an approval.** ToolBelt draws its approval dialog over the floating window; the
@@ -309,7 +362,8 @@ ignored (agents that log to stdout).
   for your approval in ToolBelt…" and the panel's subtitle "<agent> · waiting for your
   approval…" (`Chat.waiting`). An agent that relays ToolBelt's MCP progress sets it at once
   (`_meta.toolbelt.progress` on a tool call update: the Direct agent does). For other agents
-  (ACP has no progress update for a tool call), a `run_action` or `fill_form` call (`APPROVAL_TOOLS`)
+  (ACP has no progress update for a tool call), a `change` or `show_screen` call (`APPROVAL_TOOLS`, which also has the three tools
+  `change` replaced: ToolBelt still runs them when an agent calls them by name)
   still running after `WAIT_MS` (1 s) is marked waiting. It clears when the call settles or the
   answer ends.
 - A new chat, another agent or another custom command closes the agent; the next question starts
@@ -609,3 +663,8 @@ silicon; elsewhere its files are checked), then prepare and shutdown. `test/mode
 agent's settings, the server-only `fetch`, a conversation over each API against a fake server
 (`test/model-api-fakes.ts`), errors, cancelling, reopening a kept chat in a new process, and the
 agent process, from source and from a fresh bundle, with a real MCP server process.
+`test/model-api-maps.test.ts` covers the maps against a fake ToolBelt with `read_map`
+(`fakeMapMcp`): which plugin a chat starts with, the map read once and carried by every request,
+going on without one, the client naming the plugin in view, a map the model read moving to the
+system prompt when a real pi-durable summary replaces its read, the starting map unchanged by a
+summary, an old map read again when idle, and a reopened chat's maps.

@@ -287,7 +287,7 @@ describe("conversations", () => {
 		expect(ROLE).toContain("write nothing before a tool call");
 		// A local model read a screen once per workflow state, six reads where one would do.
 		expect(ROLE).toContain("Never read a screen once per filter value");
-		expect(ROLE).toContain("pass rows to run_action");
+		expect(ROLE).toContain("pass rows to change");
 	});
 
 	test("the same arguments in another order are the same call", () => {
@@ -388,7 +388,8 @@ describe("conversations", () => {
 		writeFileSync(join(state, "not-a-chat", "main.jsonl"), "{}");
 		expect(existsSync(join(state, unused, "main.jsonl"))).toBe(true);
 		sweepUnusedSessions(state);
-		expect(readdirSync(state).sort()).toEqual([asked, "not-a-chat"].sort());
+		// Beside the chats: the plugin the asked chat read, for the next new chat (`LAST_PLUGIN`).
+		expect(readdirSync(state).sort()).toEqual([asked, "last-plugin", "not-a-chat"].sort());
 		sweepUnusedSessions(join(state, "missing")); // no folder yet: nothing to do
 	});
 

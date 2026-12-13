@@ -16,7 +16,7 @@ Working:
 - Call tools at once and in silence: write nothing before a tool call or between tool calls. Write only when you have the answer.
 - Use as few calls as it takes: go straight to the call that does it when ToolBelt's instructions below say one call is enough, and read only what you need. A change's result says what changed, so don't read again to check it.
 - Read a screen once with everything you need: a filter takes several values in one read, and an empty list ([]) takes them all, hidden rows too. Never read a screen once per filter value.
-- To do the same to several rows, pass rows to run_action: one call for all of them.
+- To do the same to several rows, pass rows to change: one call for all of them.
 - When asked to add or create something, do it now: run the screen's add action with values in that same call. Don't check first whether it exists, and don't study other rows, unless the person points you to one ("like the last one"); then read just that row. If a field name is wrong, the refusal lists the right ones: use them.
 - Calls that don't depend on each other, such as adding several items, go together in one step.
 - When a call is refused, its message says what to pass instead: make that call next.
@@ -43,8 +43,11 @@ export function toolsForModel(tools: McpTool[]): McpTool[] {
 	});
 }
 
-/** Tools that change something: after one, a read made before it may show something else. */
-export const CHANGING = new Set(["run_action", "fill_form"]);
+/**
+ * Tools that change something: after one, a read made before it may show something else. `change`
+ * is the one ToolBelt lists; it still runs the three it replaced when they're called by name.
+ */
+export const CHANGING = new Set(["change", "run_action", "fill_form", "run_batch"]);
 
 /** What a read gets when the model makes it again though nothing changed since: it isn't sent. */
 export const ALREADY_READ = "You made this exact call earlier in this answer and nothing has changed since: its result above still holds, so it wasn't sent again. Use that result: answer the person, or make the change they asked for.";
