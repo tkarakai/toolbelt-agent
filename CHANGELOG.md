@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Made for ToolBelt 0.33.0, whose agents read a plugin's map (its screens, actions, dialogs and fields) once and make every change with one tool, `change`. Update ToolBelt first: on an older one, agents are told of tools it doesn't have.
+- The Direct agent starts each chat already knowing the plugin you're working in: that plugin's map is part of its instructions, so it adds or changes things without first reading a screen to learn what it offers. With a local model on ToolBelt's test conversations that was 69 of 72 right at about 2 tool calls each, against 64 of 72 at 3 calls when the model had to fetch the map itself. ToolBelt doesn't tell the Assistant which plugin is open yet, so a chat starts with the plugin the Direct agent last worked in (or the only one it may change things in).
+- A long chat keeps its maps when it's summarized, also one the model read itself, so it doesn't read them again. A kept map is checked again while you're not waiting, and replaced when the plugin's labels, settings or version changed it.
+- Claude Code, Codex and other agents are told about `read_map` and `change` in place of the tools ToolBelt no longer lists.
 
 ## 0.12.1 — 2026-12-12
 - When agents can't reach ToolBelt, the chat (and the voice) points to Settings → Agent Access, the name ToolBelt uses for that tab now, instead of Settings → Agents.

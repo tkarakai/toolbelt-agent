@@ -14,7 +14,7 @@ behind it, so you keep working while you talk to the agent.
 
 1. In Toolbelt's plugin manager, enter `tkarakai/toolbelt-agent`, review the release and publisher,
    and approve execution. Plugin code runs with your user privileges; process isolation is not a
-   security sandbox. Requires Toolbelt 0.10.0 or later on an Apple silicon Mac (talking to it needs
+   security sandbox. Requires Toolbelt 0.33.0 or later on an Apple silicon Mac (talking to it needs
    0.13.0).
 2. Turn on **Settings → Agent Access → Let agents use ToolBelt**, and choose there which plugins agents
    may read and which they may act on.

@@ -62,7 +62,7 @@ export class ModelApiServer {
 				};
 			case "session/new": {
 				const start = this.mcpFrom(params.mcpServers);
-				return { sessionId: await this.ensure().newSession(start) };
+				return { sessionId: await this.ensure().newSession(start, inView(params)) };
 			}
 			case "session/load": {
 				const start = this.mcpFrom(params.mcpServers);
@@ -83,7 +83,7 @@ export class ModelApiServer {
 					.join("\n\n");
 				if (!text.trim()) throw Object.assign(new Error("Nothing to answer: the message is empty."), { code: -32602 });
 				const sessionId = String(params.sessionId);
-				const stopReason = await this.ensure().prompt(sessionId, text, (u) => this.update(sessionId, u));
+				const stopReason = await this.ensure().prompt(sessionId, text, (u) => this.update(sessionId, u), inView(params));
 				return { stopReason };
 			}
 			default:
@@ -120,6 +120,15 @@ export class ModelApiServer {
 	private send(message: unknown) {
 		this.o.send(JSON.stringify(message) + "\n");
 	}
+}
+
+/**
+ * The plugin the person has open, when the client says so in `session/new` or `session/prompt`
+ * (`_meta.toolbelt.plugin`, a plugin id): the agent keeps that plugin's map in its system prompt.
+ */
+function inView(params: any): string | undefined {
+	const plugin = params?._meta?.toolbelt?.plugin;
+	return typeof plugin === "string" && plugin.trim() ? plugin.trim() : undefined;
 }
 
 /** The environment without the agent's own settings: the MCP server gets no API key. */
