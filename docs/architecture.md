@@ -9,15 +9,15 @@ approvals and audit log.
 
 Toolbelt launches the bundled `index.js` with Bun. The plugin uses the public `@toolbelt/sdk`
 package over JSON lines on stdin/stdout; stderr is diagnostic output (agent stderr is relayed to it
-prefixed `[agent]`). The manifest declares protocol 3 (ToolBelt 0.10.0, SDK 0.8.0). What agents are told
-(`PREAMBLE`, the Direct agent's `ROLE` and its maps) is written for the agent interface of
-ToolBelt 0.33.0 (`read_map`, `change`): an older ToolBelt has neither tool, and the Direct agent
-keeps no maps there. `requires.host` doesn't say so yet: the SDK's packager refuses a manifest that asks for a
-newer ToolBelt than the pinned SDK was released with, so it's raised when an SDK released with
-that ToolBelt is pinned. The manifest also declares `floating`
+prefixed `[agent]`). The manifest declares protocol 3 and requires ToolBelt 0.34.0 (SDK 0.24.0 is
+pinned). What agents are told (`PREAMBLE`, the Direct agent's `ROLE` and its maps) is written for
+the agent interface ToolBelt has had since 0.33.0 (`read_map`, `change`), and the plugin in view
+comes from 0.34.0's `in-view` capability, declared optional: without it the Direct agent guesses
+(below). The SDK's packager refuses a manifest that asks for a newer ToolBelt than the pinned SDK
+was released with, so `requires.host` is raised together with the SDK pin. The manifest also declares `floating`
 (shortcut K), no screens, capabilities `ui.floating`, `ui.collapsible-cards` and `secrets`
 (required), and `ui.voice`, `ui.conversation-more`, `ui.floating-meter` and
-`ui.conversation-steps` (optional: ToolBelt 0.13.0), platform `darwin-arm64` (voice ships
+`ui.conversation-steps` and `in-view` (optional), platform `darwin-arm64` (voice ships
 onnxruntime's native binding), and `agent.access: "none"`: agents never read the chat itself.
 
 `src/index.ts` exports the plugin `definition` and runs it when it's the entry (`import.meta.main`),
@@ -199,7 +199,7 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
   repeats to its step limit, each call a wait, and then answers nothing. The run is aborted and
   the person gets one sentence instead (`Chat.gaveUp`): what ToolBelt refused, in its words, or
   that the answer got stuck. The prompt ends as `end_turn`.
-- **Plugin maps** (`maps.ts`; `view`, `keep`, `refresh`, `show` and `restore` in `agent.ts`).
+- **Plugin maps** (`maps.ts`; `view`, `keep`, `learn`, `show` and `restore` in `agent.ts`).
   ToolBelt's `read_map` gives a plugin's interaction map: its screens and filters, each action
   and which rows offer it, the dialogs actions open with their fields, and a row's fields (about
   10 KB for OnTrack). With the map in the system prompt the model changes things without a call to
@@ -209,7 +209,7 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
   - *The section.* The maps are the system prompt's last section (`maps`: `MAPS_INTRO`, then
     each map whole), after everything that is the same for every chat. Requests carry
     `Chat.shown`, which is set from the kept maps (`Chat.maps`) only where the prompt may change:
-    when the chat opens, before a question, when a summary is written and when the chat is idle.
+    when the chat opens, before a question and when a summary is written.
     Never in the middle of an answer: a changed system prompt makes the server read the whole
     conversation again.
   - *The plugin in view.* A new chat reads the map of one plugin before its first question
@@ -218,11 +218,15 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     in a call (`STATE/last-plugin`, written by `remember`) if ToolBelt's instructions still list
     it, else the only plugin the agent can act in, else the only plugin. Otherwise none: the
     model has `read_map`. `session/prompt` takes `_meta.toolbelt.plugin` too: another plugin than
-    the chat's has its map read before the question is asked, and both are kept. **The plugin
-    doesn't send either yet**: neither the SDK nor ToolBelt's agent interface says which plugin's
-    screen the person has open under the floating window, so today a chat starts from
-    `startingPlugin` and its plugin in view never changes. When ToolBelt says it, `AgentSession`
-    passes it in those two places.
+    the chat's has its map read before the question is asked, and both are kept. The plugin
+    sends both: ToolBelt says which plugin's screen the person has open under the floating window
+    (`ctx.inView`, capability `in-view`; with a paired phone, the screen used last), and
+    `AgentSession` passes its id (`SessionOptions.inView`, `inViewMeta`) with `session/new` and
+    with every `session/prompt`, to the agents in `IN_VIEW_AGENTS` (the Direct agent only; Claude
+    Code's `session/new` keeps its own `_meta`). While no plugin's screen is in view (Settings,
+    History, a closed window) or ToolBelt doesn't say, nothing is sent: a new chat then starts from
+    `startingPlugin`, and an open one keeps the plugin it has. A session opened ahead of the first
+    question (`prepare`) gets the plugin in view at that moment, and the question the one at its.
   - *Through summaries.* The system prompt isn't part of what a summary replaces: pi-durable
     renders the sections again before each request and writes them whole after a compaction, so a
     kept map stays as it is. A map the model read itself (`read_map` with a plugin) is a tool
@@ -234,14 +238,12 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     as four characters a token (`fitMaps`): the map kept longest goes first, the plugin in view's
     last, and a map too long on its own isn't kept.
   - *Staying right.* A map's second line carries an id that changes when the plugin's labels,
-    settings or version change what it says (`mapId`). Maps aren't read per question: on
-    `_toolbelt/idle`, before any summary, the kept maps older than `MAP_REFRESH_MS` (5 minutes) are
-    read again (`refresh`; ToolBelt caches a map for 30 s), and a changed one replaces the kept one
-    from the next question on. A question asked meanwhile keeps its prompt. When the model reads
-    the map of a plugin whose map is kept, the kept one follows it (`learn`).
+    settings or version change what it says (`mapId`). A kept map is read once and not again, per
+    question or on a timer: it is replaced when the plugin comes into view again after another
+    (`view`), and when the model reads the map of that plugin itself: the kept one follows it
+    (`learn`), from the next question on.
   - *Reopened chats* take up the maps their prompt had (`restore`, from the sections pi-durable
-    replays; `shownMaps` splits them by their first lines) as old ones, so the next idle moment
-    reads them again.
+    replays; `shownMaps` splits them by their first lines), as they were.
   - A ToolBelt without `read_map` in its tool list gets no maps (`Chat.mapped`).
 - **Long chats** (`context.ts`, hooks installed with the tools). The aim is that a summary never
   happens while the person waits, and costs little when it does:
@@ -667,4 +669,6 @@ agent process, from source and from a fresh bundle, with a real MCP server proce
 (`fakeMapMcp`): which plugin a chat starts with, the map read once and carried by every request,
 going on without one, the client naming the plugin in view, a map the model read moving to the
 system prompt when a real pi-durable summary replaces its read, the starting map unchanged by a
-summary, an old map read again when idle, and a reopened chat's maps.
+summary, no map read again while idle, the kept map following one the model read, and a reopened
+chat's maps. `test/session.test.ts` covers the plugin in view sent with `session/new` and each
+`session/prompt` to the Direct agent only.

@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Requires ToolBelt 0.34.0 or newer. Update ToolBelt first.
+- The Direct agent knows which plugin you have open under the Assistant. A new chat starts with that plugin's map, and when you ask something with another plugin open, it takes up that plugin's map before answering. With no plugin open (Settings, History), it starts as before: with the plugin it last worked in, or the only one it may change things in.
+- The Direct agent no longer reads a kept map again every few minutes while you're not waiting. A map is read when a chat starts and when you switch plugins, and replaced when the model reads that plugin's map again.
+- Built with ToolBelt SDK 0.24.0 (was 0.19.0).
 
 ## 0.13.0 — 2026-12-13
 - Made for ToolBelt 0.33.0, whose agents read a plugin's map (its screens, actions, dialogs and fields) once and make every change with one tool, `change`. Update ToolBelt first: on an older one, agents are told of tools it doesn't have.

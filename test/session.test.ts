@@ -215,6 +215,34 @@ test("prepare opens the Model API agent's session before the first question, whi
 	expect(discarded).toEqual([]);
 });
 
+test("the Direct agent is told the plugin in view with a new session and with every question; other agents aren't", async () => {
+	let inView: string | null = "ontrack";
+	const { s, agent } = session(undefined, { resolve: MODEL_API, inView: () => inView });
+	await s.prepare();
+	expect(agent.newSession._meta).toEqual({ toolbelt: { plugin: "ontrack" } });
+	// The person moved on before asking, then to Settings: no plugin's screen, so nothing is said
+	// and the agent keeps the plugin it has.
+	inView = "upkeep";
+	await s.ask("What's out of date?");
+	inView = null;
+	await s.ask("And now?");
+	inView = "ontrack";
+	await s.ask("Add milk");
+	expect(agent.sent.filter((m) => m.method === "session/prompt").map((m) => m.params._meta)).toEqual([{ toolbelt: { plugin: "upkeep" } }, undefined, { toolbelt: { plugin: "ontrack" } }]);
+
+	// A ToolBelt that doesn't say (older, or the capability not granted): the agent's own guess.
+	const silent = session(undefined, { resolve: MODEL_API });
+	await silent.s.ask("Hi");
+	expect(silent.agent.newSession._meta).toBeUndefined();
+	expect(silent.agent.sent.find((m) => m.method === "session/prompt").params._meta).toBeUndefined();
+
+	// Claude Code keeps its own `_meta`, and its questions carry none.
+	const claude = session(undefined, { inView: () => "ontrack" });
+	await claude.s.ask("Hi");
+	expect(claude.agent.newSession._meta).toEqual(CLAUDE_ISOLATION);
+	expect(claude.agent.sent.find((m) => m.method === "session/prompt").params._meta).toBeUndefined();
+});
+
 test("a question asked while the agent is being prepared waits for it instead of starting another", async () => {
 	const { s, agent } = session(undefined, { resolve: MODEL_API });
 	const prepared = s.prepare();
