@@ -230,7 +230,7 @@ export class Talk {
 			const voice = s.voice || l.speech.pickVoice(await l.speech.voices(server, tts));
 			const voiceprint = s.onlyMe ? l.speaker.loadVoiceprint(this.o.dir) : null;
 			if (this.live !== live) return;
-			this.o.record?.({ e: "start", session: live.session, ...(this.o.audio?.file ? { audio: this.o.audio.file } : {}), stt, tts, voice, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: s.idle, tuned: s.tuned, config: engineConfig(s.tuned, s.phrases) });
+			this.o.record?.({ e: "start", session: live.session, ...(this.o.audio?.file ? { audio: this.o.audio.file } : {}), stt, tts, voice, speed: s.speed, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: s.idle, tuned: s.tuned, config: engineConfig(s.tuned, s.phrases) });
 			// The models answer their first request slowly (the server loads them): ask now, while the
 			// person is still saying their first sentence.
 			const warmed = (what: string) => (r: { ms: number } | null) => r && this.o.record?.({ e: "warm", session: live.session, what, ms: Math.round(r.ms) });
@@ -253,7 +253,8 @@ export class Talk {
 				smart: l.smart,
 				speech: {
 					transcribe: (audio) => l.speech.transcribe(server, audio, stt, { prompt: VOCABULARY }),
-					speak: (text, o) => l.speech.speak(server, text, tts, { voice, signal: o.signal, onAudio: o.onAudio }),
+					// The speed is read for each phrase, so a change in the settings is heard at the next one.
+					speak: (text, o) => l.speech.speak(server, text, tts, { voice, speed: this.o.settings().speed, signal: o.signal, onAudio: o.onAudio }),
 				},
 				answer: (text, o) => this.answer(text, o),
 				out: (m) => this.out(live.session, m),

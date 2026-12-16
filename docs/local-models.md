@@ -271,13 +271,27 @@ any agent in use:
   124 ms. Whisper models work too, slower.
 - **Text-to-speech:** Kokoro 82M (`Kokoro-82M-bf16`), voice `af_heart` by default. oMLX streams
   it: the first sound of a sentence is ready in about 75 ms.
+- **Text-to-speech, more expressive:** Microsoft's VibeVoice-Realtime-0.5B
+  (`mlx-community/VibeVoice-Realtime-0.5B-fp16`, MIT; its model card says research use only)
+  speaks with more feeling, read from the text itself; it takes no instructions on how to speak.
+  Its checkpoint asks for 20 diffusion steps, which runs slower than real time while another model
+  generates on the GPU. With 5 steps, the number Microsoft's own demo uses, the first sound is ready
+  in about 45 ms at 3.8× real time, with no more transcription errors. oMLX takes the steps only
+  from the model's `config.json`: copy the model folder under a new name (APFS clones cost no
+  space), set `diffusion_head_config.ddpm_num_inference_steps` to 5, and let oMLX refresh its
+  models. Its voices are `en-Emma_woman`, `en-Carter_man` and others; the Voice page shows them by
+  name, English first, and uses Emma when none is chosen.
+- **Speech speed** (0.8× to 1.5×) works with any text-to-speech model: Kokoro gets it as `speed`
+  and speaks faster or slower itself; other models (VibeVoice ignores `speed`) are sped up or
+  slowed down by the plugin as the audio streams, keeping the pitch (`src/voice/stretch.ts`).
 - **The model:** a reply's first words come about 1.2 s after you stop talking with a 27B model
   that's loaded and has the conversation in its prompt cache (measured 2026-11-29 through the
   Direct agent); the first question after the model loads waits for loading (10 s here). Turn
   on **Keep the model loaded**, and pin the speech models too.
 
-The Voice page lists the server's speech models (`/v1/models/status` on oMLX). With nothing chosen
-it picks Parakeet and Kokoro when the server has them.
+The Voice page lists the server's speech models (`/v1/models/status` on oMLX); **List the
+server's models again** picks up ones added since. With nothing chosen it picks Parakeet and Kokoro
+when the server has them, and an English voice.
 
 ### llama.cpp (not yet tested)
 

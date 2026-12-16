@@ -2,6 +2,7 @@
 // text from 16 kHz audio, and text-to-speech streamed as it's generated. The address and key are
 // Model API's (`url` ends in /v1).
 import { decodeWav, encodeWav } from "./audio.ts";
+import { TimeStretch } from "./stretch.ts";
 
 export type SpeechServer = { url: string; key: string };
 
@@ -34,15 +35,37 @@ export async function transcribe(s: SpeechServer, audio16k: Float32Array, model:
 }
 
 /**
+ * Whether a text-to-speech model speaks faster or slower itself when asked (`speed`). Kokoro does;
+ * others, such as VibeVoice, ignore it, so their audio is stretched here instead.
+ */
+export const takesSpeed = (model: string) => /kokoro/i.test(model);
+
+/**
  * Speaks `text`, calling `onAudio` with each chunk of mono samples as the server streams it (a
- * WAV header, then PCM as it's generated). Resolves when it's all been sent.
+ * WAV header, then PCM as it's generated). Resolves when it's all been sent. `speed` (1 is normal)
+ * goes to models that take it; for the others the audio is made faster or slower here, keeping
+ * its pitch, as it streams.
  */
 export async function speak(s: SpeechServer, text: string, model: string, opts: { voice?: string; speed?: number; signal?: AbortSignal; onAudio: (chunk: Float32Array, rate: number) => void }): Promise<void> {
+	const speed = opts.speed && opts.speed > 0 ? opts.speed : 1;
+	const native = takesSpeed(model);
+	let stretch: TimeStretch | null = null;
+	const out = (chunk: Float32Array, rate: number) => {
+		if (native || speed === 1) return opts.onAudio(chunk, rate);
+		if (stretch?.rate !== rate) {
+			if (stretch) send(stretch.flush(), stretch.rate);
+			stretch = new TimeStretch(speed, rate);
+		}
+		send(stretch.push(chunk), rate);
+	};
+	const send = (chunk: Float32Array, rate: number) => {
+		if (chunk.length) opts.onAudio(chunk, rate);
+	};
 	const r = await check(
 		await fetch(`${s.url}/audio/speech`, {
 			method: "POST",
 			headers: headers(s, { "Content-Type": "application/json" }),
-			body: JSON.stringify({ model, input: text, voice: opts.voice, speed: opts.speed ?? 1, response_format: "wav", stream: true }),
+			body: JSON.stringify({ model, input: text, voice: opts.voice, speed: native ? speed : 1, response_format: "wav", stream: true }),
 			signal: opts.signal,
 		}),
 		"text-to-speech",
@@ -84,13 +107,15 @@ export async function speak(s: SpeechServer, text: string, model: string, opts: 
 			for (let c = 0; c < channels; c++) sum += pcm[i * channels + c]!;
 			mono[i] = sum / channels / 32768;
 		}
-		opts.onAudio(mono, rate);
+		out(mono, rate);
 	}
 	// A server that sent one non-streamed WAV (no data chunk found while reading, or a header-only stream).
 	if (!streamed && all.length) {
 		const wav = decodeWav(join(...all));
-		opts.onAudio(wav.samples, wav.rate);
+		out(wav.samples, wav.rate);
 	}
+	const last = stretch as TimeStretch | null;
+	if (last && !opts.signal?.aborted) send(last.flush(), last.rate);
 }
 
 /** The server's speech models: speech-to-text and text-to-speech (oMLX's status, else names). */
@@ -120,10 +145,10 @@ export async function voices(s: SpeechServer, model: string): Promise<string[]> 
 	}
 }
 
-/** The best guesses when nothing's chosen: Parakeet for listening, Kokoro's Heart voice for speaking. */
+/** The best guesses when nothing's chosen: Parakeet for listening, Kokoro for speaking (and pickVoice, voices.ts). */
 export const pickStt = (ids: string[]) => ids.find((id) => /parakeet/i.test(id)) ?? ids[0] ?? "";
 export const pickTts = (ids: string[]) => ids.find((id) => /kokoro/i.test(id)) ?? ids[0] ?? "";
-export const pickVoice = (list: string[]) => (list.includes("af_heart") ? "af_heart" : (list[0] ?? ""));
+export { pickVoice } from "./voices.ts";
 
 function dataChunk(b: Uint8Array): number {
 	for (let i = 12; i + 8 <= b.length; i++) if (b[i] === 0x64 && b[i + 1] === 0x61 && b[i + 2] === 0x74 && b[i + 3] === 0x61) return i + 8; // "data"

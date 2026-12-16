@@ -30,13 +30,58 @@ export function voiceLine(info: VoiceInfo): string {
 	return [`${info.accent} ${info.gender}`, `grade ${info.grade}`, ...(info.note ? [info.note] : [])].join(" · ");
 }
 
+// VibeVoice's voices are `<language>-<name>_<man|woman>` (en-Emma_woman, de-Spk0_man). Its model is
+// built for English; the other languages are Microsoft's experimental voices.
+const VIBEVOICE = /^([a-z]{2})-([A-Za-z0-9]+)_(man|woman)$/;
+const LANGUAGES: Record<string, string> = {
+	en: "English", in: "English (Indian)", de: "German", fr: "French", it: "Italian", jp: "Japanese",
+	kr: "Korean", nl: "Dutch", pl: "Polish", pt: "Portuguese", sp: "Spanish",
+};
+
+/** A VibeVoice voice's name and what it is ("Emma", "English · female"), or null for another model's. */
+export function vibeVoice(id: string): { label: string; sub: string; english: boolean } | null {
+	const m = VIBEVOICE.exec(id);
+	if (!m) return null;
+	const language = LANGUAGES[m[1]!] ?? m[1]!.toUpperCase();
+	const gender = m[3] === "woman" ? "female" : "male";
+	// Microsoft's experimental voices are numbered speakers (Spk0): call them by language and gender.
+	const label = /^Spk\d+$/.test(m[2]!) ? `${language.split(" ")[0]} ${gender}` : m[2]!;
+	return { label, sub: `${language} · ${gender}`, english: m[1] === "en" || m[1] === "in" };
+}
+
+/** The voice used when none is chosen: an English one (Kokoro's Heart, VibeVoice's Emma, else the first `en-…`). */
+export const pickVoice = (list: string[]) => ["af_heart", "en-Emma_woman"].find((v) => list.includes(v)) ?? list.find((v) => /^en[-_]/i.test(v)) ?? list[0] ?? "";
+
+/** What a voice is called in the settings: its name for Kokoro and VibeVoice, else its id. */
+export function voiceName(id: string): string {
+	if (id in GOOD_VOICES) return GOOD_VOICES[id]!.name;
+	return vibeVoice(id)?.label ?? id;
+}
+
 /**
  * The voices to offer from a server's list: for Kokoro, the good ones it has (best first), and the
- * chosen one if it isn't among them, with its grade; for another model, its voices as they are.
+ * chosen one if it isn't among them, with its grade; for VibeVoice, each by name, English ones
+ * first; for another model, its voices as they are.
  */
 export function voiceChoices(list: string[], chosen: string): { value: string; label: string; sub?: string }[] {
 	const kokoro = list.some((id) => id in GOOD_VOICES || id in OTHER_GRADES);
-	if (!kokoro) return [...new Set([...(chosen ? [chosen] : []), ...list])].map((id) => ({ value: id, label: id }));
+	if (!kokoro) {
+		const ids = [...new Set([...(chosen ? [chosen] : []), ...list])];
+		if (!ids.some((id) => vibeVoice(id))) return ids.map((id) => ({ value: id, label: id }));
+		const english = (id: string) => (vibeVoice(id)?.english ? 0 : 1);
+		const seen = new Map<string, number>();
+		return ids
+			.map((id, i) => ({ id, i }))
+			.sort((a, b) => english(a.id) - english(b.id) || a.i - b.i)
+			.map(({ id }) => {
+				const v = vibeVoice(id);
+				if (!v) return { value: id, label: id };
+				// Two voices with one name (two German women) are told apart by number.
+				const n = (seen.get(v.label) ?? 0) + 1;
+				seen.set(v.label, n);
+				return { value: id, label: n > 1 ? `${v.label} ${n}` : v.label, sub: v.sub };
+			});
+	}
 	const good = Object.entries(GOOD_VOICES)
 		.filter(([id]) => list.includes(id) || id === chosen)
 		.map(([id, info]) => ({ value: id, label: info.name, sub: voiceLine(info) }));
