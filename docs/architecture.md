@@ -199,6 +199,22 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
   repeats to its step limit, each call a wait, and then answers nothing. The run is aborted and
   the person gets one sentence instead (`Chat.gaveUp`): what ToolBelt refused, in its words, or
   that the answer got stuck. The prompt ends as `end_turn`.
+- **An answer stops at its question** (`ask.ts`; `asks` and `written` in `agent.ts`). A small
+  model with thinking off writes a question ("Should its subtasks go too, or stay?") and then makes
+  the change anyway in the same answer. Before a change call (`CHANGING`) runs, the text the answer
+  wrote is judged: its messages since the person's, from after the last change that ran (a refused
+  or unsent one made none), through the message that makes the call (`writtenBefore`). Nothing
+  written means nothing to judge. The judge is the decision model on the model server (d3-mini,
+  `pickDecisionModel`, found once per agent): one choice question on `/v1/systemone`, given what
+  the person said and what the answer wrote: asks, offers or tells. It stops the change only when
+  "asks" scores at least `ASKS_AT` (0.8): questions that waited for an answer scored 0.84 and more,
+  an offer made before the change asked for up to 0.76, narration up to 0.37. Without a decision
+  model, or when it fails or takes over 2.5 s, a rule decides: the text ends with a question. A
+  stopped change isn't sent: it fails with `ASKED_FIRST`, the run is aborted, and the question is
+  the answer (`Chat.asked`; the prompt ends as `end_turn`). The model tells a question that waits
+  from one it answers itself and from an offer, and catches one with no question mark ("Let me know
+  whether they should go too"). Change the wording or `ASKS_AT` only with the agent-model
+  evaluation (toolbelt's `evals/agent-models`) at hand.
 - **Plugin maps** (`maps.ts`; `view`, `keep`, `learn`, `show` and `restore` in `agent.ts`).
   ToolBelt's `read_map` gives a plugin's interaction map: its screens and filters, each action
   and which rows offer it, the dialogs actions open with their fields, and a row's fields (about

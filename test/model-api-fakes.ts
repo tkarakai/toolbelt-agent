@@ -13,7 +13,7 @@ function hasToolResult(body: any): boolean {
 	return /"role":"tool"|function_call_output|"tool_result"/.test(text);
 }
 
-export function fakeModelServer(o: { /** Over the chat API: the tool the model asks for (`read_screen` by default). */ tool?: string; /** Over the chat API: the tokens an answer says its request took. */ tokens?: number; answer?: string; fail?: number; delayMs?: number; noTools?: boolean; respondAs?: string; /** Over the chat API: ask for the tool this many times before answering. */ toolRounds?: number; /** Over the chat API: each call reads another plugin, so none repeats one. */ distinct?: boolean; /** Over the chat API, when the request says the steps ran out: answer (default), or call a tool anyway. */ wrap?: "answer" | "tools"; wrapAnswer?: string } = {}) {
+export function fakeModelServer(o: { /** Over the chat API: the tool the model asks for (`read_screen` by default). */ tool?: string; /** Over the chat API: the tokens an answer says its request took. */ tokens?: number; answer?: string; fail?: number; delayMs?: number; noTools?: boolean; respondAs?: string; /** Over the chat API: ask for the tool this many times before answering. */ toolRounds?: number; /** Over the chat API: each call reads another plugin, so none repeats one. */ distinct?: boolean; /** Over the chat API, when the request says the steps ran out: answer (default), or call a tool anyway. */ wrap?: "answer" | "tools"; wrapAnswer?: string; /** Over the chat API: text the model writes in the message that asks for the tool. */ say?: string; /** The server has a decision model (d3-mini), answering `/systemone` with this choice. */ decision?: { choice: string; probabilities: Record<string, number> } } = {}) {
 	const seen: Seen[] = [];
 	const plain = o.answer ?? "You have 2 tasks due today.";
 	const server = Bun.serve({
@@ -29,7 +29,8 @@ export function fakeModelServer(o: { /** Over the chat API: the tool the model a
 			seen.push({ path: url.pathname, body, headers: Object.fromEntries(req.headers) });
 			if (o.delayMs && req.method === "POST") await Bun.sleep(o.delayMs);
 			if (o.fail) return new Response(JSON.stringify({ error: { message: "nope" } }), { status: o.fail, headers: { "content-type": "application/json" } });
-			if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "small", context_length: 65536 }, { id: "big" }, { id: "mlx-community/tiny-4bit", max_model_len: 8192 }] });
+			if (url.pathname.endsWith("/models")) return Response.json({ data: [{ id: "small", context_length: 65536 }, { id: "big" }, { id: "mlx-community/tiny-4bit", max_model_len: 8192 }, ...(o.decision ? [{ id: "d3-mini-oQ8e" }] : [])] });
+			if (url.pathname.endsWith("/systemone")) return o.decision ? Response.json({ answers: { kind: o.decision } }) : new Response("not found", { status: 404 });
 			const stream = (text: string) => new Response(text, { headers: { "content-type": "text/event-stream" } });
 			const rounds = (JSON.stringify(body?.messages ?? []).match(/"role":"tool"/g) ?? []).length;
 			// The plugin says the steps ran out at the end of the request (`outOfSteps`).
@@ -52,6 +53,7 @@ export function fakeModelServer(o: { /** Over the chat API: the tool the model a
 									{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: (o.tokens ?? 58) - 8, completion_tokens: 8, total_tokens: o.tokens ?? 58 } },
 								]
 							: [
+									...(o.say ? [{ ...base, choices: [{ index: 0, delta: { role: "assistant", content: o.say } }] }] : []),
 									{ ...base, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "t1", type: "function", function: { name: o.tool ?? "read_screen", arguments: "" } }] } }] },
 									{ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args } }] } }] },
 									{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 40, completion_tokens: 5, total_tokens: 45 } },
@@ -159,7 +161,7 @@ export function fakeMapMcp(calls: { name: string; args: any }[], maps: Record<st
  * progress hears it first, as ToolBelt reports a call waiting for the person's approval. With
  * `fails`, every call is refused with that message.
  */
-export function fakeMcp(calls: { name: string; args: unknown }[] = [], progress?: string, fails?: string): () => McpTransport {
+export function fakeMcp(calls: { name: string; args: unknown }[] = [], progress?: string, fails?: string, /** More tools it offers, beside read_screen (such as change). */ more: string[] = []): () => McpTransport {
 	return () => {
 		let onLine: (line: string) => void = () => {};
 		const reply = (id: unknown, result: unknown) => queueMicrotask(() => onLine(JSON.stringify({ jsonrpc: "2.0", id, result })));
@@ -167,7 +169,7 @@ export function fakeMcp(calls: { name: string; args: unknown }[] = [], progress?
 			write(line) {
 				const m = JSON.parse(line);
 				if (m.method === "initialize") reply(m.id, { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "toolbelt" }, instructions: "ToolBelt shows the person's plugins. Read a screen before answering." });
-				else if (m.method === "tools/list") reply(m.id, { tools: [{ name: "read_screen", description: "Reads a plugin's screen.", inputSchema: { type: "object", properties: { plugin: { type: "string" } }, required: ["plugin"] } }] });
+				else if (m.method === "tools/list") reply(m.id, { tools: ["read_screen", ...more].map((name) => ({ name, description: name === "read_screen" ? "Reads a plugin's screen." : `The ${name} tool.`, inputSchema: { type: "object", properties: { plugin: { type: "string" } }, required: ["plugin"] } })) });
 				else if (m.method === "tools/call") {
 					calls.push({ name: m.params.name, args: m.params.arguments });
 					const token = m.params._meta?.progressToken;
