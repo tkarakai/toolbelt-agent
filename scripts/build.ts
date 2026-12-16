@@ -18,6 +18,11 @@ const agent = await Bun.build({ entrypoints: ["src/model-api/main.ts"], target: 
 if (!agent.success) throw new AggregateError(agent.logs, "Building src/model-api/main.ts failed");
 if (agent.outputs.length !== 1) throw new Error(`The Direct agent should build to one file, not ${agent.outputs.length}`);
 await Bun.write(`${out}/model-api.js`, agent.outputs[0]!);
+// Code mode's sandbox: the worker that runs a program, and the QuickJS binary it runs it in.
+const worker = await Bun.build({ entrypoints: ["src/model-api/codemode-worker.ts"], target: "bun", minify: true });
+if (!worker.success || worker.outputs.length !== 1) throw new AggregateError(worker.logs, "Building src/model-api/codemode-worker.ts failed");
+await Bun.write(`${out}/codemode-worker.js`, worker.outputs[0]!);
+cpSync("node_modules/quickjs-wasi/quickjs.wasm", `${out}/quickjs.wasm`, { dereference: true });
 writeFileSync(`${out}/toolbelt.json`, readFileSync("toolbelt.json"));
 
 // Voice: the models, and onnxruntime with its native binding for darwin-arm64 (no symlinks).

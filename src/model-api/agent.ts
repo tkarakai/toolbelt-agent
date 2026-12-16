@@ -3,7 +3,7 @@
 // as they happen, in ACP's `session/update` shapes.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
-import { CompactionTask, createRegistry, defineExtension, defineTool, GenerationTask, Harness, hook, LiveDoc, MemoryStorage, section, type Conversation } from "@earendil-works/pi-durable";
+import { CompactionTask, createRegistry, defineExtension, defineTool, GenerationTask, Harness, hook, LiveDoc, MemoryStorage, section, ToolTask, type Conversation } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,6 +13,9 @@ import { ALREADY_READ, CHANGING, NO_STEPS_LEFT, outOfSteps, ranOut, ROLE, toolsF
 import { ASKED_FIRST, AskJudge, writtenBefore } from "./ask";
 import { fitMaps, MAP_WAIT_MS, mapId, MAPS_SHARE, mapsSection, shownMaps, startingPlugin, type PluginMap } from "./maps";
 import { McpClient, type McpTool, type McpTransport } from "./mcp";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import type { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import { CODE_ROLE, CODE_ROLE_BOTH, codeSandbox, inProgram, PROGRAM_TOOL } from "./codemode";
 import { piProvider, PROVIDER } from "./models";
 
 const context = BACKGROUND_CONTEXT;
@@ -109,6 +112,8 @@ export class ModelApiAgent {
 	private asker: AskJudge | null = null;
 	/** The plugin a chat last named in a call: what the next new chat starts with the map of (`startingPlugin`). */
 	private lastPlugin: string | null | undefined;
+	/** Runs code mode's programs (`codemode.ts`), made with the first chat that uses it. */
+	private sandbox: CodemodeSandbox | null = null;
 
 	constructor(private config: Config, private readonly o: { version: string; log?: (line: string) => void }) {}
 
@@ -333,6 +338,8 @@ export class ModelApiAgent {
 			chat.mcp.close();
 		}
 		this.chats.clear();
+		await this.sandbox?.close().catch(() => {});
+		this.sandbox = null;
 	}
 
 	private async open(id: string, start: McpStarter, fresh: boolean, plugin?: string) {
@@ -362,6 +369,8 @@ export class ModelApiAgent {
 			section("toolbelt", () => mcp.instructions || "ToolBelt's tools read what the person's ToolBelt plugins show, and act where the person lets agents act, asking them first."),
 			// Not "instructions": pi-durable keeps that key for an agent's own and refuses the extension.
 			...(c.instructions ? [section("person", () => c.instructions)] : []),
+			// Code mode: after ToolBelt's instructions, which name its tools as if the model called them.
+			...(c.codeMode !== "off" ? [section("code", () => (c.codeMode === "only" ? CODE_ROLE : CODE_ROLE_BOTH))] : []),
 			// Last, since it's the part that differs between chats and changes within one: what's before
 			// it stays in the server's cache.
 			section("maps", (input) => this.restore(chat, (input as { shown?: Record<string, string> }).shown?.maps)),
@@ -380,6 +389,23 @@ export class ModelApiAgent {
 				// A warm-up fork's request: the conversation as it stands, for one token.
 				beforeProviderRequest: (request, api) => (this.warming.has(String(api.conversationId)) ? { payload: warmUp(request.model.api, request.payload) } : undefined),
 			}),
+			// Code mode only: a ToolBelt tool the model calls by itself (ToolBelt's instructions name them) is
+			// pointed to a program with the same arguments, instead of pi's bare "not available".
+			...(c.codeMode === "only"
+				? [
+						hook(ToolTask, {
+							afterTool: (call, result) => {
+								if (call.parent || !result.diagnostics?.some((d) => d.code === "tool_unavailable")) return undefined;
+								const text = inProgram(call.name, call.arguments, tools.some((t) => t.name === call.name));
+								if (!text) return undefined;
+								const key = `unoffered ${call.name} ${stable(call.arguments ?? {})}`;
+								if (chat.failed.has(key)) this.repeated(chat, "I couldn't do that: I kept calling a tool the wrong way. Ask me again, in other words if you can.");
+								chat.failed.set(key, text);
+								return { ...result, output: [{ type: "text" as const, text }] };
+							},
+						}),
+					]
+				: []),
 			hook(CompactionTask, {
 				beforeCompact: async (compaction, api, ctx) => {
 					// Stopped with its compaction (a cancelled turn aborts it), so the server stops writing it.
@@ -392,6 +418,11 @@ export class ModelApiAgent {
 			}),
 		];
 		registry.install(defineExtension({ name: "toolbelt", tools: toolsForModel(tools).map((t) => this.tool(chat, t)), sections, hooks: hooks as never }));
+		if (c.codeMode !== "off") {
+			this.sandbox ??= codeSandbox();
+			const ext = createCodemodeExtension({ sandbox: this.sandbox, models: false });
+			registry.install({ ...ext, tools: (ext.tools ?? []).map((t) => (t.name === "codemode" ? this.program(chat, t as never) : t)) } as never);
+		}
 		const models = createModels();
 		models.setProvider(piProvider(c));
 		let storage;
@@ -439,6 +470,8 @@ export class ModelApiAgent {
 			name: t.name,
 			description: t.description ?? t.name,
 			parameters: t.inputSchema as never,
+			// Code mode only: the model's programs call ToolBelt's tools; the model doesn't.
+			...(this.config.codeMode === "only" ? { callers: ["tools"] as const } : {}),
 			execute: async (args: unknown, api: { callId: string }) => {
 				// Another model asked for this: don't run it (the answer is being stopped).
 				if (chat.substituted) throw new Error(chat.substituted);
@@ -499,6 +532,31 @@ export class ModelApiAgent {
 				return { output: [{ type: "text" as const, text: r.text }] };
 			},
 		});
+	}
+
+	/**
+	 * Code mode's tool (pi-durable's `codemode`, named `PROGRAM_TOOL`), reporting the program as a call of its own (`toolbelt.run_code`, its code
+	 * as `rawInput.code`); the ToolBelt calls it makes are reported as they run, by `tool`.
+	 */
+	private program<T extends { name: string; execute: (args: { code: string }, api: unknown, ctx: unknown) => Promise<unknown> }>(chat: Chat, t: T): T {
+		return {
+			...t,
+			name: PROGRAM_TOOL,
+			execute: async (args: { code: string }, api: unknown, ctx: unknown) => {
+				if (chat.substituted) throw new Error(chat.substituted);
+				const toolCallId = `call-${++chat.calls}`;
+				const name = `toolbelt.${PROGRAM_TOOL}`;
+				chat.report?.({ sessionUpdate: "tool_call", toolCallId, title: name, name, kind: "other", status: "in_progress", rawInput: { code: args.code } });
+				if (chat.wrapping) {
+					chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: "failed", content: [{ type: "content", content: { type: "text", text: NO_STEPS_LEFT } }], rawOutput: NO_STEPS_LEFT });
+					throw new Error(NO_STEPS_LEFT);
+				}
+				const r = (await t.execute(args, api, ctx)) as { output?: { type: string; text?: string }[]; isError?: boolean };
+				const text = (r.output ?? []).map((o) => o.text ?? "").join("\n");
+				chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: r.isError ? "failed" : "completed", content: [{ type: "content", content: { type: "text", text } }], rawOutput: text });
+				return r;
+			},
+		};
 	}
 
 	/** Reads a plugin's map; null when ToolBelt has no `read_map`, refuses or takes longer than `MAP_WAIT_MS`. */
@@ -596,7 +654,8 @@ export class ModelApiAgent {
 	 * it stops there, the question its answer.
 	 */
 	private async asks(chat: Chat, callId: string, tool: string): Promise<boolean> {
-		const written = (await this.written(chat, callId)) ?? chat.sentText.trim();
+		// A program's call (`<codemode call>/c<n>`) is judged by what was written before the program.
+		const written = (await this.written(chat, callId.split("/")[0]!)) ?? chat.sentText.trim();
 		if (!written) return false;
 		this.asker ??= new AskJudge({ url: this.config.url, key: this.config.key });
 		const v = await this.asker.judge(chat.prompted, written);

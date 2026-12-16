@@ -73,7 +73,15 @@ export type Config = {
 	state: string | null;
 	/** The model that writes a long chat's summary ("" for the chat's own model): a small one makes it quicker. */
 	summaryModel: string;
+	/**
+	 * Code mode: `off` (the model calls ToolBelt's tools), `only` (the model's one tool runs a
+	 * JavaScript program that calls them) or `both`.
+	 */
+	codeMode: CodeMode;
 };
+
+export type CodeMode = "off" | "only" | "both";
+const CODE_MODES: CodeMode[] = ["off", "only", "both"];
 
 export const ENV = {
 	preset: "TOOLBELT_MODEL_API_PRESET",
@@ -89,6 +97,7 @@ export const ENV = {
 	extra: "TOOLBELT_MODEL_API_EXTRA",
 	state: "TOOLBELT_MODEL_API_STATE",
 	summaryModel: "TOOLBELT_MODEL_API_SUMMARY_MODEL",
+	codeMode: "TOOLBELT_MODEL_API_CODE_MODE",
 } as const;
 
 /** Body fields the extra fields can't set: they'd replace what the agent sends. */
@@ -108,6 +117,8 @@ export function readConfig(env: Record<string, string | undefined>): Config {
 	if (!model) throw new Error("No model: choose one of the server's models.");
 	const thinking = (env[ENV.thinking]?.trim() || "off") as Thinking;
 	if (!THINKING.includes(thinking)) throw new Error(`Thinking is one of ${THINKING.join(", ")} (got "${thinking}").`);
+	const codeMode = (env[ENV.codeMode]?.trim() || "off") as CodeMode;
+	if (!CODE_MODES.includes(codeMode)) throw new Error(`Code mode is one of ${CODE_MODES.join(", ")} (got "${codeMode}").`);
 	return {
 		preset: p,
 		url,
@@ -123,6 +134,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
 		extra: extraFields(env[ENV.extra]),
 		state: env[ENV.state]?.trim() || null,
 		summaryModel: env[ENV.summaryModel]?.trim() ?? "",
+		codeMode,
 	};
 }
 
