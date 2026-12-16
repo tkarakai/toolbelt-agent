@@ -6,6 +6,7 @@ import { autoApi, destination, ENV, extraFields, fitContext, isLocal, listModels
 import { piModel, requestDefaults, serverFetch } from "../src/model-api/models";
 import { ModelApiServer } from "../src/model-api/server";
 import { REPEATED, stable } from "../src/model-api/agent";
+import { ASKED_FIRST } from "../src/model-api/ask";
 import { ALREADY_READ, NO_STEPS_LEFT, outOfSteps, ranOut, ROLE, toolsForModel } from "../src/model-api/prompt";
 import { sweepUnusedSessions } from "../src/session";
 import { fakeMcp, fakeModelServer } from "./model-api-fakes";
@@ -16,9 +17,9 @@ afterEach(async () => {
 });
 
 /** A server and a client talking to it, collecting what it sends. */
-function client(env: Record<string, string>, calls: { name: string; args: unknown }[] = [], progress?: string, fails?: string) {
+function client(env: Record<string, string>, calls: { name: string; args: unknown }[] = [], progress?: string, fails?: string, more: string[] = []) {
 	const out: any[] = [];
-	const server = new ModelApiServer({ version: "test", env, send: (line) => out.push(JSON.parse(line)), startMcp: () => fakeMcp(calls, progress, fails)() });
+	const server = new ModelApiServer({ version: "test", env, send: (line) => out.push(JSON.parse(line)), startMcp: () => fakeMcp(calls, progress, fails, more)() });
 	cleanup.push(() => server.close());
 	let id = 0;
 	const request = async (method: string, params: unknown) => {
@@ -416,6 +417,52 @@ describe("conversations", () => {
 
 // The person asked for several things at once and the answer stopped at its last step: nothing was
 // said, and a person listening heard silence and asked "are you there?" five times.
+describe("stopping at a question", () => {
+	const ask = async (o: Parameters<typeof fakeModelServer>[0]) => {
+		const fake = fakeModelServer({ tool: "change", ...o });
+		cleanup.push(fake.stop);
+		const calls: { name: string; args: unknown }[] = [];
+		const c = client(env(fake.url, { [ENV.api]: "chat" }), calls, undefined, undefined, ["change"]);
+		await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		const reply = await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Delete the cookie task." }] });
+		const said = c.updates().filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => (u.content as { text: string }).text).join("");
+		const failed = c.updates().filter((u) => u.sessionUpdate === "tool_call_update" && u.status === "failed").map((u) => u.rawOutput as string);
+		return { reply, calls, said, failed, fake };
+	};
+	const sure = { choice: "asks", probabilities: { asks: 0.93, offers: 0.04, tells: 0.03 } };
+
+	// Qwen with thinking off asked whether a task's subtasks go too, then deleted it in the same answer.
+	test("a change after the answer asked the person something isn't sent: the question ends the answer", async () => {
+		const r = await ask({ say: "It has 4 subtasks. Should they go too, or stay?", decision: sure, answer: "Deleted it and its subtasks." });
+		expect(r.reply).toEqual({ stopReason: "end_turn" });
+		expect(r.calls.filter((c) => c.name === "change")).toHaveLength(0);
+		expect(r.failed).toEqual([ASKED_FIRST]);
+		expect(r.said).toBe("It has 4 subtasks. Should they go too, or stay?");
+		// The decision model read what the person said and what the answer wrote.
+		const judged = r.fake.seen.find((s) => s.path.endsWith("/systemone"))!;
+		expect(judged.body.state).toContain("Delete the cookie task.");
+		expect(judged.body.state).toContain("Should they go too, or stay?");
+	});
+
+	test("a change after text that asks nothing is sent", async () => {
+		const r = await ask({ say: "Deleting it now.", decision: { choice: "tells", probabilities: { asks: 0.02, offers: 0.01, tells: 0.97 } } });
+		expect(r.calls.filter((c) => c.name === "change")).toHaveLength(1);
+		expect(r.failed).toEqual([]);
+	});
+
+	test("without a decision model on the server, a question at the end of the text stops it", async () => {
+		expect((await ask({ say: "Should its subtasks go too?" })).calls.filter((c) => c.name === "change")).toHaveLength(0);
+		expect((await ask({ say: "Deleting it now." })).calls.filter((c) => c.name === "change")).toHaveLength(1);
+	});
+
+	test("a change with no text before it isn't judged", async () => {
+		const r = await ask({ decision: sure });
+		expect(r.calls.filter((c) => c.name === "change")).toHaveLength(1);
+		expect(r.fake.seen.some((s) => s.path.endsWith("/systemone"))).toBe(false);
+	});
+});
+
 describe("running out of steps", () => {
 	async function session(o: Parameters<typeof fakeModelServer>[0], steps: number) {
 		const fake = fakeModelServer({ distinct: true, ...o });

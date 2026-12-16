@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fitContext, isLocal, substitution, type Config } from "./config";
 import { IDLE_SUMMARY_SHARE, mapsRead, pruneStaleReads, reserveTokens, stable, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
 import { ALREADY_READ, CHANGING, NO_STEPS_LEFT, outOfSteps, ranOut, ROLE, toolsForModel } from "./prompt";
+import { ASKED_FIRST, AskJudge, writtenBefore } from "./ask";
 import { fitMaps, MAP_WAIT_MS, mapId, MAPS_SHARE, mapsSection, shownMaps, startingPlugin, type PluginMap } from "./maps";
 import { McpClient, type McpTool, type McpTransport } from "./mcp";
 import { piProvider, PROVIDER } from "./models";
@@ -53,6 +54,10 @@ type Chat = {
 	gaveUp: string | null;
 	/** Changes ToolBelt made while answering this prompt: what the person is told if the steps run out. */
 	changes: number;
+	/** What the person said, the prompt being answered: what the answer's questions are judged by. */
+	prompted: string;
+	/** The answer asked the person something and stopped there, its change unsent (`ask.ts`). */
+	asked: boolean;
 	/** The steps ran out: the model is answering once more, without tools, to say where things stand. */
 	wrapping: boolean;
 	/** Why the answer being written was stopped: another model answered. Nothing more of it is shown. */
@@ -100,6 +105,8 @@ export class ModelApiAgent {
 
 	/** The context size, once the server's window for the model is known (`fitContext`). */
 	private fitted: Promise<void> | null = null;
+	/** Whether an answer asked the person something before a change (`ask.ts`): made at the first change. */
+	private asker: AskJudge | null = null;
 	/** The plugin a chat last named in a call: what the next new chat starts with the map of (`startingPlugin`). */
 	private lastPlugin: string | null | undefined;
 
@@ -150,6 +157,8 @@ export class ModelApiAgent {
 		chat.gaveUp = null;
 		chat.changes = 0;
 		chat.wrapping = false;
+		chat.prompted = text;
+		chat.asked = false;
 		try {
 			// Another plugin is in view: its map, before the question is asked.
 			if (plugin && plugin !== chat.plugin) await this.view(chat, plugin);
@@ -160,6 +169,8 @@ export class ModelApiAgent {
 			const page = await chat.root.entries({ order: "descending" } as never, 50, undefined, context);
 			for (const e of (page.items as unknown as Entry[]).reverse()) this.entry(chat, e);
 			if (chat.substituted) throw new Error(chat.substituted);
+			// Stopped at its question: the question is the answer.
+			if (chat.asked) return "end_turn";
 			// Stopped for repeating a call: the person gets a plain answer instead of silence.
 			if (chat.gaveUp) {
 				report({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${chat.sentText ? "\n\n" : ""}${chat.gaveUp}` } });
@@ -339,7 +350,7 @@ export class ModelApiAgent {
 			throw new Error(`Couldn't reach ToolBelt: ${(e as Error).message}`);
 		}
 		const tools = await mcp.tools();
-		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, failed: new Map<string, string>(), read: new Set<string>(), repeats: 0, gaveUp: null, changes: 0, wrapping: false, substituted: null, tokens: 0, compacting: false, idling: null, mapped: tools.some((t) => t.name === "read_map"), maps: [], plugin: null, shown: undefined, restoring: !fresh } as unknown as Chat;
+		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, failed: new Map<string, string>(), read: new Set<string>(), repeats: 0, gaveUp: null, changes: 0, prompted: "", asked: false, wrapping: false, substituted: null, tokens: 0, compacting: false, idling: null, mapped: tools.some((t) => t.name === "read_map"), maps: [], plugin: null, shown: undefined, restoring: !fresh } as unknown as Chat;
 		// A new chat starts with the map of the plugin in view; a reopened one with the maps it had (`restore`).
 		if (fresh) await this.view(chat, plugin ?? startingPlugin(mcp.instructions, this.last()));
 		this.show(chat);
@@ -428,7 +439,7 @@ export class ModelApiAgent {
 			name: t.name,
 			description: t.description ?? t.name,
 			parameters: t.inputSchema as never,
-			execute: async (args: unknown) => {
+			execute: async (args: unknown, api: { callId: string }) => {
 				// Another model asked for this: don't run it (the answer is being stopped).
 				if (chat.substituted) throw new Error(chat.substituted);
 				const input = (args ?? {}) as Record<string, unknown>;
@@ -456,6 +467,11 @@ export class ModelApiAgent {
 					this.repeated(chat, "I got stuck looking at the same thing again and again, so I stopped. Ask me again, in other words if you can.");
 					chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: "failed", content: [{ type: "content", content: { type: "text", text: ALREADY_READ } }], rawOutput: ALREADY_READ });
 					throw new Error(ALREADY_READ);
+				}
+				// A change after the answer asked the person something: it waits for their answer.
+				if (CHANGING.has(t.name) && (chat.asked || (await this.asks(chat, api.callId, t.name)))) {
+					chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: "failed", content: [{ type: "content", content: { type: "text", text: ASKED_FIRST } }], rawOutput: ASKED_FIRST });
+					throw new Error(ASKED_FIRST);
 				}
 				// ToolBelt's progress while the call waits for the person (an approval): shown on the call.
 				const r = await chat.mcp.call(t.name, input, (message) => chat.report?.({ sessionUpdate: "tool_call_update", toolCallId, status: "in_progress", _meta: { toolbelt: { progress: message } } }));
@@ -573,6 +589,33 @@ export class ModelApiAgent {
 		chat.gaveUp = say;
 		this.o.log?.("stopped an answer that kept repeating a call");
 		void chat.root.abort(context).catch(() => {});
+	}
+
+	/**
+	 * Whether the answer asked the person something before the change call `callId` (`ask.ts`): then
+	 * it stops there, the question its answer.
+	 */
+	private async asks(chat: Chat, callId: string, tool: string): Promise<boolean> {
+		const written = (await this.written(chat, callId)) ?? chat.sentText.trim();
+		if (!written) return false;
+		this.asker ??= new AskJudge({ url: this.config.url, key: this.config.key });
+		const v = await this.asker.judge(chat.prompted, written);
+		this.o.log?.(`before ${tool}: ${v.by === "model" ? `${v.kind} (asks ${v.p!.toFixed(2)})` : v.asks ? "ends with a question (no decision model)" : "no question (no decision model)"} in ${Math.round(v.ms)} ms${v.asks ? ": stopped at the question" : ""}`);
+		if (!v.asks) return false;
+		chat.asked = true;
+		void chat.root.abort(context).catch(() => {});
+		return true;
+	}
+
+	/** The answer's text before the call `callId`, from the conversation; undefined when it can't be read. */
+	private async written(chat: Chat, callId: string): Promise<string | undefined> {
+		try {
+			const page = await chat.root.entries({ order: "descending" } as never, 50, undefined, context);
+			const messages = (page.items as unknown as Entry[]).reverse().flatMap((e) => e.model ?? []);
+			return writtenBefore(messages, callId, CHANGING);
+		} catch {
+			return undefined;
+		}
 	}
 
 	/** Stops the answer when a server on this Mac answers with another model than the chosen one. */
