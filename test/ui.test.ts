@@ -225,8 +225,8 @@ test("the ongoing conversation's notes: read and edited in the window, saying wh
 	const NOW = new Date(2026, 11, 15, 9, 5).getTime();
 	const written = notesOf({ notes: { text: "Offsite for 30 people.", at: NOW - 3_600_000 }, now: NOW });
 	expect(written.value).toBe("Offsite for 30 people.");
-	// In the Mac's time zone ("Tue, Dec 15 at 8:05 AM").
-	expect(written.description).toMatch(/^Written by the agent, covering the conversation up to \w{3}, \w{3} \d{1,2} at \d{1,2}:\d{2}\s[AP]M\. Saved when you click away or press ⌘↵\.$/);
+	// In the Mac's time zone ("Tue, Dec 15 at 8:05 AM"; some ICU versions write "Dec 15, 8:05 AM").
+	expect(written.description).toMatch(/^Written by the agent, covering the conversation up to \w{3}, \w{3} \d{1,2}(,| at) \d{1,2}:\d{2}\s[AP]M\. Saved when you click away or press ⌘↵\.$/);
 	expect(notesOf({ notes: { text: "Mine.", at: 0, edited: NOW - 120_000 }, now: NOW }).description).toStartWith("Edited by you 2 min ago.");
 	expect(notesOf({ settings: { ...settings, active: "claude" }, notes: null }).description).toStartWith("Only Direct writes notes. Notes you write here are used with any agent.");
 	// Not without the ongoing conversation.
