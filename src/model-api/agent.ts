@@ -8,7 +8,7 @@ import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/n
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fitContext, isLocal, substitution, type Config } from "./config";
-import { IDLE_SUMMARY_SHARE, mapsRead, NOTES_PROMPT, NOTES_TOKENS, pruneStaleReads, reserveTokens, stable, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
+import { currentNotes, IDLE_SUMMARY_SHARE, mapsRead, NOTES_PROMPT, NOTES_TOKENS, pruneStaleReads, reserveTokens, stable, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
 import { ALREADY_READ, CHANGING, NO_STEPS_LEFT, outOfSteps, ranOut, ROLE, toolsForModel } from "./prompt";
 import { ASKED_FIRST, AskJudge, writtenBefore } from "./ask";
 import { fitMaps, MAP_WAIT_MS, mapId, MAPS_SHARE, mapsSection, shownMaps, startingPlugin, type PluginMap } from "./maps";
@@ -284,9 +284,10 @@ export class ModelApiAgent {
 	 * messages. Written like a summary (`summarize`, by the summary model when one is set) from the
 	 * model's context as it stands: an earlier summary or the notes the session started with, then
 	 * what followed. Doesn't change the chat. An idle summary in progress is waited for, since placing
-	 * it changes the context.
+	 * it changes the context. `current`: the notes as they are (the person may have edited them), which
+	 * the new ones build on (`currentNotes`).
 	 */
-	async notes(id: string): Promise<NotesResult> {
+	async notes(id: string, current?: { text: string; edited: boolean }): Promise<NotesResult> {
 		const chat = this.chats.get(id);
 		if (!chat) throw new Error("Unknown chat.");
 		await chat.idling?.catch(() => {});
@@ -294,7 +295,8 @@ export class ModelApiAgent {
 		const messages = view.messages as import("@earendil-works/pi-ai").Message[];
 		if (!messages.some((m) => m.role === "user")) return { text: null };
 		const started = Date.now();
-		const text = await this.summarize(messages, undefined, { prompt: NOTES_PROMPT, tokens: NOTES_TOKENS, what: "notes" }).catch(() => undefined);
+		const after = current?.text.trim() ? currentNotes(current.text, current.edited) : undefined;
+		const text = await this.summarize(messages, undefined, { prompt: NOTES_PROMPT, tokens: NOTES_TOKENS, what: "notes", ...(after ? { after } : {}) }).catch(() => undefined);
 		return { text: text ?? null, ms: Date.now() - started };
 	}
 
@@ -322,7 +324,7 @@ export class ModelApiAgent {
 	 * The chat's summary, written from its leaner transcript (superseded screen reads left out) and
 	 * kept short, by the summary model when one is set. Undefined lets pi-durable write its own.
 	 */
-	private async summarize(messages: readonly import("@earendil-works/pi-ai").Message[], signal?: AbortSignal, o: { prompt: string; tokens: number; what: string } = { prompt: SUMMARY_PROMPT, tokens: SUMMARY_TOKENS, what: "summary" }): Promise<string | undefined> {
+	private async summarize(messages: readonly import("@earendil-works/pi-ai").Message[], signal?: AbortSignal, o: { prompt: string; tokens: number; what: string; after?: string } = { prompt: SUMMARY_PROMPT, tokens: SUMMARY_TOKENS, what: "summary" }): Promise<string | undefined> {
 		const c = this.config;
 		const target = { ...c, model: c.summaryModel || c.model };
 		const models = createModels();
@@ -332,7 +334,7 @@ export class ModelApiAgent {
 		const started = Date.now();
 		const answer = await models.completeSimple(
 			model,
-			{ systemPrompt: o.prompt, messages: [{ role: "user", content: transcript(pruneStaleReads(messages)), timestamp: started }] },
+			{ systemPrompt: o.prompt, messages: [{ role: "user", content: o.after ? `${transcript(pruneStaleReads(messages))}\n\n${o.after}` : transcript(pruneStaleReads(messages)), timestamp: started }] },
 			{ maxTokens: o.tokens, ...(signal ? { signal } : {}), ...(c.thinking === "off" ? {} : { reasoning: "low" }) } as never,
 		);
 		const text = ((answer.content ?? []) as Content[]).filter((x) => x.type === "text").map((x) => x.text ?? "").join("").trim();

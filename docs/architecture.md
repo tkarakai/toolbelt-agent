@@ -74,12 +74,16 @@ The only surface is `floating`. `src/ui.ts` renders it as a pure function of the
   composer disabled.
 - **One ongoing conversation** (`Settings.ongoing`, below): the chat and the ask bar offer no
   `new-chat`, `history` or recent chats (`thread:<id>` isn't declared), and those events, with
-  `open-thread`, aren't handled. The settings' `conversations` form has the `ongoing` switch and,
-  while it's on, no `recent`.
+  `open-thread`, aren't handled. In `history`'s place the title bar has `notes` (also while
+  working), which opens the Notes page: a `notes` form with one Markdown `textarea` (`text`), saved
+  as it's sent (on blur and ⌘↵), and `chat` back. The conversation's `more` reads "Load previous
+  parts…" (`earlier`). The settings' `conversations` form has the `ongoing` switch and, while it's
+  on, no `recent`.
 
 Renders are coalesced to at most one per 100 ms while an answer streams, and the conversation
 sends the last 40 of the person's messages and the agent's answers (`VISIBLE_TURNS`, with the steps
-between them) and offers the rest 40 at a time (the conversation's `more`, action `earlier`), so long chats stay
+between them) and offers the rest 40 at a time (the conversation's `more`, action `earlier`; the
+ongoing conversation reads older parts from its archive for it, below), so long chats stay
 far inside Toolbelt's 30 renders/s and 4 MiB limits. The conversation lives in plugin memory and
 resets on restart, except the ongoing conversation, which is opened again at start.
 
@@ -306,8 +310,10 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     stands (`Conversation.context`: an earlier summary or the notes the session started with, then
     what followed) with `NOTES_PROMPT`, which puts what lasts first (the person, their facts and
     decisions, changes made, what's open) and asks for dates as dates, since notes are read hours or
-    days later. Answers `{ text, ms }`, `text` null when nothing was asked; changes nothing in the
-    chat, and waits for an idle summary in progress. The summarizer's transcript marks an earlier
+    days later. With `notes` (and `edited`) in the params, the notes as they are follow the
+    transcript (`currentNotes`): the new ones build on them, and when the person edited them, what
+    they changed or removed stays so. Answers `{ text, ms }`, `text` null when nothing was asked;
+    changes nothing in the chat, and waits for an idle summary in progress. The summarizer's transcript marks an earlier
     summary at the start of the context as one (`transcript`), not as the person's words.
 - **Probe** (`_toolbelt/probe`, an ACP extension method): one request with a single `ping` tool,
   answering `{ ok, text }` or `{ ok: false, reason, text }` with `reason` `server` (unreachable,
@@ -406,10 +412,12 @@ ignored (agents that log to stdout).
   default `carryOver` without notes; the same recap a continued chat gets when its agent can't
   reopen its session). `ask`'s `before` runs once the question shows and before the agent is
   reached, reported as catching up (`compacting`, and `_meta.toolbelt.compacting` to listeners, so
-  the voice says so): the ongoing conversation's break. `notes(ms)` asks `NOTES_AGENT` (Direct) for
-  `_toolbelt/notes`, reopening its saved session with `session/load` when it isn't open (another
-  agent's saved session isn't started for it); null for other agents, a session not asked anything,
-  a failure or no answer within `ms`.
+  the voice says so): the ongoing conversation's break. `notes(ms, current)` asks `NOTES_AGENT`
+  (Direct) for `_toolbelt/notes` with the notes as they are, reopening its saved session with
+  `session/load` when it isn't open (another agent's saved session isn't started for it); null for
+  other agents, a session not asked anything, a failure or no answer within `ms`. `tell(text)` adds
+  a text before the next question in this session (the person edited the notes), unless that
+  question opens a new session with a recap, which says it anyway.
 
 `src/chat.ts` turns session updates into messages: answer chunks into one assistant message per
 turn, thought chunks into one `thought` message until something else arrives, and tool calls into
@@ -435,8 +443,8 @@ written atomically. A chat is saved when its first question is asked and again w
 ends (`persist()` in index.ts); its title is the first question, shortened to 60 characters.
 `Settings.keep` (`off`, `30`, `90`, `forever`; default 30) prunes unpinned chats by last use at
 start, when a new chat is saved and when it changes; at most 200 unpinned chats are kept. The
-ongoing conversation (`ongoing: true` in the index, `notes` in its file) isn't pruned: its oldest
-messages fall off instead (above). With
+ongoing conversation (`ongoing: true` in the index, `notes` in its file) isn't pruned: its older
+parts move to `<id>.parts.jsonl` and are deleted by age instead (below). With
 `off`, new chats aren't saved. `Delete all` removes the folder. Ids are checked against
 `/^[a-z0-9]{6,24}$/` before touching files; a damaged index loads as no chats.
 
@@ -472,7 +480,14 @@ The agent's context can't grow with it, so the conversation is made of agent ses
   conversation) goes above the question. A break taken in the background isn't taken again.
 - **Notes.** After `NOTES_AFTER_MS` (10 minutes) of quiet, `tick` brings the agent's notes up to
   date (`writeNotes`, once per last message, `NOTES_WAIT_MS` at most), so a break rarely waits for
-  them. They're `{ text, at }`, `at` the last message they cover, kept with the conversation.
+  them; each time from the notes as they are. They're `{ text, at, edited? }`, `at` the last message
+  they cover, kept with the conversation.
+- **The person's notes** (the Notes page, `Ongoing.edit`): an edit replaces the notes (`edited`, the
+  time; `at` stays, or 0 for notes written from nothing, so the agent folds the conversation in at
+  the next refresh), and the next refresh may run for messages tried before. An agent session that's open is told the new notes
+  with the next question (`AgentSession.tell`); a new one gets them in its recap. Notes the agent
+  was writing during the edit are dropped. Cleared, there are no notes until the agent writes new
+  ones. Notes the person writes are carried over with any agent, not only Direct.
 - **What a new session is told** (`recap`, `carryOver`): the notes, then the last messages word for
   word (`Chat.transcript`: questions and answers with their times, no steps), newest kept within
   `WINDOW_WITH_NOTES` (3,000 characters), or `WINDOW` (8,000) when there are no notes or they miss
@@ -481,11 +496,23 @@ The agent's context can't grow with it, so the conversation is made of agent ses
   idle summaries above). A server's prompt cache is cold after two quiet hours anyway, so starting
   from the smallest context is also the cheapest restart, which matters most on a local model.
 - **Another agent** (`use`) renews instead of closing: the new agent is told the conversation so far.
-- **What's kept** (`trimConversation`, at every save): messages from before the Keep chats period
-  fall off the start (a question with its answer at a time), at most `MAX_TURNS` (1,000) questions
-  and answers stay, and tool calls before the last `DETAIL_TURNS` (100) keep their line but not
-  their input and output. Show earlier pages through the rest. With "Don't save chats" it lives in
-  memory only. Delete all empties it, notes included.
+- **Parts and the archive.** The conversation's parts are its sessions, each after the first
+  starting with its separator (`partsOf`; a `system` message with a time is a separator). At every
+  save (`persist`), whole parts beyond the last `RECENT_PARTS` (3), or while there are more than
+  `RECENT_TURNS` (200) questions and answers, move to `threads/<id>.parts.jsonl` (`splitOff`,
+  `Threads.archive`: one line per part, `{"end":…,"messages":[…]}`, oldest first); the last part
+  always stays. Only the conversation's file (its recent parts) is loaded and rewritten. "Load
+  previous parts…" (`earlier`, `loadPrevious` in index.ts) shows 40 more questions and answers,
+  reading whole parts from the archive, newest first, once those on hand are all shown; only the
+  parts' ends stay in memory (`Archive`: its count and the Keep chats cut). Parts moved while
+  earlier ones are on screen stay on screen. The same works for the ongoing conversation opened from
+  Chats once the setting is off.
+- **What's kept.** Everything, until the Keep chats period deletes it: archived parts that ended
+  before it (`Archive.prune`, at start and every save), and in the recent parts the messages before
+  it, a question with its answer at a time (`trimConversation`). Tool calls before the last
+  `DETAIL_TURNS` (100) questions and answers keep their line but not their input and output. With
+  "Don't save chats" it lives in memory only, and nothing is archived. Delete all empties it,
+  archive and notes included.
 
 ## Settings and switching
 
@@ -714,7 +741,8 @@ tried again next start. The first version's file loads as one active agent (a cu
 holds the Direct agent's chats; `voice/voiceprint.json` the voiceprint (512 numbers, no audio);
 `voice/log.jsonl` the voice log (the last 14 days of spoken conversations: words, decisions and timings) and, when switched on, `voice/audio/` (their microphone audio).
 `modelApi.keepLoaded` (`"on"` or `""`), `voice` (`on`, `stt`, `tts`, `voice`, `longWait`, `idle`,
-`onlyMe`) and `ongoing`, and a saved chat's `ongoing` and `notes`, were added within schema 1;
+`onlyMe`) and `ongoing`, and a saved chat's `ongoing` and `notes` (and its `<id>.parts.jsonl`
+archive), were added within schema 1;
 older versions ignore them (and show the ongoing conversation as a saved chat). Keychain items (Toolbelt's, per plugin): `model-api/key` and
 `agents/<id>/env/<NAME>`; removing the plugin with its data deletes them.
 
@@ -753,6 +781,9 @@ summary, no map read again while idle, the kept map following one the model read
 chat's maps. `test/session.test.ts` covers the plugin in view sent with `session/new` and each
 `session/prompt` to the Direct agent only, and renewing (the recap, a prepared renewed session,
 notes from a reopened Direct session and from no other agent, catching up before a question).
-`test/ongoing.test.ts` covers the ongoing conversation's breaks, notes, separators, what a new
-session is told and what's kept, with a stand-in session; `test/model-api-maps.test.ts` the Direct
-agent's notes, also after a summary; `test/protocol.test.ts` turning it on and off.
+`test/ongoing.test.ts` covers the ongoing conversation's breaks, notes and the person's edits to
+them, separators, parts and what moves to the archive, what a new session is told and what's kept,
+with a stand-in session; `test/threads.test.ts` the archive; `test/model-api-maps.test.ts` the
+Direct agent's notes, also after a summary and built on the current notes; `test/session.test.ts`
+what a session is told before its next question; `test/protocol.test.ts` turning it on and off,
+the Notes page and loading an archived part.

@@ -53,6 +53,9 @@ settings to keep talking in one conversation instead of starting new chats. Afte
 quiet, the agent picks up from its notes on what came before and your last messages (the
 conversation shows the date there), so it stays quick however long the conversation gets. The
 Direct agent writes those notes on your model server; other agents get more of your last messages.
+**Notes** in the title bar shows them for you to correct or trim; the agent goes by your version.
+The window shows the latest parts of the conversation, and **Load previous parts…** brings back
+earlier ones; parts older than **Keep chats** are deleted.
 
 ### Talking to it
 

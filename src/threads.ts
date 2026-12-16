@@ -3,8 +3,9 @@
 // id. Written atomically. How long they're kept is the person's choice (`Settings.keep`); pinned
 // ones are kept until deleted, and at most `MAX_THREADS` unpinned ones are kept. The one ongoing
 // conversation (`ongoing`, see ongoing.ts) is one of them, with the agent's notes on it; it isn't
-// pruned as a whole: its oldest messages fall off instead.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+// pruned as a whole: its older parts move to `threads/<id>.parts.jsonl` (`Archive`), and those
+// older than the Keep chats period are deleted.
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Message } from "@toolbelt/sdk";
 import type { Notes } from "./ongoing";
@@ -68,7 +69,8 @@ export class Threads {
 		try {
 			const raw = JSON.parse(readFileSync(join(this.dir, `${id}.json`), "utf8")) as { messages?: unknown; sessionId?: unknown; notes?: Partial<Notes> };
 			const messages = Array.isArray(raw.messages) ? (raw.messages as Message[]).filter((m) => m && typeof m.text === "string" && typeof m.role === "string") : [];
-			const notes = typeof raw.notes?.text === "string" && raw.notes.text.trim() && typeof raw.notes.at === "number" ? { text: raw.notes.text, at: raw.notes.at } : null;
+			const n = raw.notes;
+			const notes = typeof n?.text === "string" && n.text.trim() && typeof n.at === "number" ? { text: n.text, at: n.at, ...(typeof n.edited === "number" ? { edited: n.edited } : {}) } : null;
 			return { ...meta, messages, sessionId: typeof raw.sessionId === "string" ? raw.sessionId : null, notes };
 		} catch {
 			return null;
@@ -98,13 +100,29 @@ export class Threads {
 		if (!this.get(id)) return;
 		this.index = this.index.filter((t) => t.id !== id);
 		this.writeIndex();
-		if (ID.test(id)) rmSync(join(this.dir, `${id}.json`), { force: true });
+		if (!ID.test(id)) return;
+		rmSync(join(this.dir, `${id}.json`), { force: true });
+		this.archives.get(id)?.clear();
+		this.archives.delete(id);
+		rmSync(join(this.dir, `${id}.parts.jsonl`), { force: true });
+	}
+
+	private archives = new Map<string, Archive>();
+
+	/** The older parts of the ongoing conversation `id` (see `Archive`). */
+	archive(id: string): Archive {
+		if (!ID.test(id)) throw new Error("Bad chat id");
+		let a = this.archives.get(id);
+		if (!a) this.archives.set(id, (a = new Archive(join(this.dir, `${id}.parts.jsonl`))));
+		return a;
 	}
 
 	/** Deletes every saved chat, pinned ones too. */
 	clear() {
 		for (const t of this.index) this.remove(t.id);
 		rmSync(this.dir, { recursive: true, force: true });
+		for (const a of this.archives.values()) a.clear();
+		this.archives.clear();
 		this.index = [];
 	}
 
@@ -140,8 +158,92 @@ export class Threads {
 	}
 }
 
+/**
+ * The ongoing conversation's older parts, oldest first: one line each, `{"end":…,"messages":[…]}`,
+ * `end` being when its last message was said. Only the window's "Load previous parts…" reads them,
+ * newest first; only the parts' ends stay in memory, for counting and for deleting by the Keep chats
+ * period.
+ */
+export class Archive {
+	private ends: number[] | null = null;
+
+	constructor(private readonly file: string) {}
+
+	/** Each part's end, oldest first, read once. */
+	private get known(): number[] {
+		if (this.ends) return this.ends;
+		this.ends = this.lines().map((l) => Number(/^\{"end":(\d+)/.exec(l)?.[1] ?? 0));
+		return this.ends;
+	}
+
+	private lines(): string[] {
+		if (!existsSync(this.file)) return [];
+		try {
+			return readFileSync(this.file, "utf8").split("\n").filter((l) => l.startsWith('{"end":'));
+		} catch {
+			return [];
+		}
+	}
+
+	/** How many parts it holds. */
+	get count(): number {
+		return this.known.length;
+	}
+
+	/** Adds parts after the ones it holds (the next older ones the conversation let go of). */
+	append(parts: Message[][]) {
+		if (!parts.length) return;
+		const ends = this.known;
+		mkdirSync(join(this.file, ".."), { recursive: true });
+		const lines = parts.map((messages) => {
+			const end = Math.max(0, ...messages.map((m) => m.at ?? 0));
+			ends.push(end);
+			return `${JSON.stringify({ end, messages })}\n`;
+		});
+		appendFileSync(this.file, lines.join(""));
+	}
+
+	/**
+	 * Parts from the newest back: `take` of them after skipping the `skip` newest, oldest first. Each
+	 * part's messages, as saved (none for a line that doesn't read, so counts stay right).
+	 */
+	read(skip: number, take: number): Message[][] {
+		const lines = this.lines();
+		const to = Math.max(0, lines.length - skip);
+		return lines.slice(Math.max(0, to - take), to).map((l) => {
+			try {
+				const messages = (JSON.parse(l) as { messages?: unknown }).messages;
+				return Array.isArray(messages) ? (messages as Message[]).filter((m) => m && typeof m.text === "string" && typeof m.role === "string") : [];
+			} catch {
+				return [];
+			}
+		});
+	}
+
+	/** Deletes the parts that ended before `since`. Returns how many went. */
+	prune(since: number): number {
+		const ends = this.known;
+		const gone = ends.filter((end) => end < since).length;
+		if (!gone) return 0;
+		const kept = this.lines().filter((l) => Number(/^\{"end":(\d+)/.exec(l)?.[1] ?? 0) >= since);
+		if (kept.length) writeText(this.file, kept.map((l) => `${l}\n`).join(""));
+		else rmSync(this.file, { force: true });
+		this.ends = null;
+		return gone;
+	}
+
+	/** Forgets what it read (the file was deleted). */
+	clear() {
+		this.ends = null;
+	}
+}
+
 function write(file: string, value: unknown) {
-	writeFileSync(`${file}.tmp`, JSON.stringify(value) + "\n");
+	writeText(file, JSON.stringify(value) + "\n");
+}
+
+function writeText(file: string, text: string) {
+	writeFileSync(`${file}.tmp`, text);
 	renameSync(`${file}.tmp`, file);
 }
 

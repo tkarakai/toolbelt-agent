@@ -335,4 +335,18 @@ describe("notes for the session after this one (_toolbelt/notes)", () => {
 		expect(text).toContain("Summary of the conversation before this:");
 		expect(text).not.toContain("Person: The conversation history before this point");
 	});
+
+	test("they build on the notes as they are, keeping what the person changed", async () => {
+		const d = direct({ model: { noTools: true, answer: "Offsite for 30 people at Lakeside Lodge, booked." } });
+		await d.request("initialize", { protocolVersion: 1 });
+		const id = await d.chat();
+		await d.ask(id, "Book Lakeside Lodge.");
+		await d.request("_toolbelt/notes", { sessionId: id, notes: "Offsite for 30 people.", edited: true });
+		const text = JSON.stringify(written(d).at(-1)!.body.messages[1]);
+		expect(text).toContain("Person: Book Lakeside Lodge.");
+		expect(text).toContain("Your current notes, to bring up to date with the conversation above. The person edited them");
+		expect(text).toContain("<notes>\\nOffsite for 30 people.\\n</notes>");
+		await d.request("_toolbelt/notes", { sessionId: id, notes: "Offsite for 30 people.", edited: false });
+		expect(JSON.stringify(written(d).at(-1)!.body.messages[1])).not.toContain("The person edited them");
+	});
 });

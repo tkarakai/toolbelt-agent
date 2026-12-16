@@ -147,9 +147,19 @@ export const NOTES_TOKENS = SUMMARY_TOKENS;
  * last few messages. Unlike a summary, notes are read hours or days later, by a session that starts
  * from them: what lasts comes first, and dates are written as dates.
  */
-export const NOTES_PROMPT = `You keep notes for an assistant inside ToolBelt, a Mac app whose plugins show the person's tasks, software updates, processes and more. The person and the assistant have one conversation that goes on for days. When the person comes back after a break, the assistant sees only these notes and the last few messages, so write what it needs to carry on. The conversation below may start with earlier notes or a summary: keep what still matters from them and fold in what came after. Write at most 300 words of plain text, in this order:
+export const NOTES_PROMPT = `You keep notes for an assistant inside ToolBelt, a Mac app whose plugins show the person's tasks, software updates, processes and more. The person and the assistant have one conversation that goes on for days. When the person comes back after a break, the assistant sees only these notes and the last few messages, so write what it needs to carry on. The conversation below may start with earlier notes or a summary, and your current notes may follow it: build on the current notes, keeping their wording where it's still right, and fold in what came after; without them, keep what still matters from the earlier notes or summary. Write at most 300 words of plain text, in this order:
 - The person: what they said about themselves, their work, people, places, plans and preferences, and how they like to be answered, with every name, number, date and amount exactly as given.
 - Facts and decisions they may ask about again.
 - Changes made in ToolBelt, a line each, the latest and most important first: the plugin, the row by its full title (with its number when it shows one, "#12 Renew passport") and what changed. Then what was refused or failed, and why.
 - Anything left open or promised, with when it was said.
 Write dates as dates ("on Monday, December 14"), never "today" or "yesterday": the notes are read days later. Name rows by their titles, never by an id alone. Leave out screen contents that can be read again, greetings and the assistant's phrasing, and drop what no longer matters to keep room for what does.`;
+
+/**
+ * The notes as they are, after the conversation in a notes request: the next ones build on them. The
+ * person may have edited them on the plugin's Notes page; then what they changed or removed stays so,
+ * even when older notes in the conversation say otherwise.
+ */
+export function currentNotes(text: string, edited: boolean): string {
+	const said = edited ? "The person edited them: keep what they wrote, and don't bring back anything they changed or removed, even if older notes in the conversation have it. " : "";
+	return `Your current notes, to bring up to date with the conversation above. ${said}Write the whole notes again.\n\n<notes>\n${text.trim()}\n</notes>`;
+}

@@ -78,7 +78,7 @@ export class ModelApiServer {
 				return this.ensure().idle(String(params.sessionId));
 			// Notes on the chat for the session after it, in one ongoing conversation (an ACP extension method).
 			case "_toolbelt/notes":
-				return this.ensure().notes(String(params.sessionId));
+				return this.ensure().notes(String(params.sessionId), typeof params.notes === "string" ? { text: params.notes, edited: params.edited === true } : undefined);
 			case "session/prompt": {
 				const text = ((params.prompt ?? []) as { type: string; text?: string }[])
 					.filter((b) => b.type === "text")

@@ -437,6 +437,9 @@ test("notes come from the Direct agent's `_toolbelt/notes`, reopening its saved 
 	expect(await s.notes(1000)).toBe("The person plans an offsite for 30 people.");
 	expect(agent.loadSession).toMatchObject({ sessionId: "old-1" });
 	expect(agent.sent.find((m) => m.method === "_toolbelt/notes").params).toEqual({ sessionId: "old-1" });
+	// The notes as they are go along, for the new ones to build on.
+	expect(await s.notes(1000, { text: "Offsite.", edited: 5 })).toBe("The person plans an offsite for 30 people.");
+	expect(agent.sent.filter((m) => m.method === "_toolbelt/notes").at(-1).params).toEqual({ sessionId: "old-1", notes: "Offsite.", edited: true });
 	// The reopened session is the conversation's: the next question goes to it, without a recap.
 	const prompts: any[] = [];
 	(agent as unknown as { turn: Turn }).turn = async (_a, _id, prompt) => void prompts.push(prompt);
@@ -487,4 +490,23 @@ test("what a question waits for first shows as catching up, and voice hears it",
 	expect(heard.slice(0, 2)).toEqual([true, false]);
 	expect(s.compacting).toBe(false);
 	expect(s.chat.messages.map((m) => m.text)).toEqual(["Tuesday, December 15 at 9:05 AM", "What's overdue?"]);
+});
+
+test("what the session is told goes with its next question, unless that question opens a new session with a recap", async () => {
+	const { s, agent } = session();
+	const prompts: any[] = [];
+	(agent as unknown as { turn: Turn }).turn = async (_a, _id, prompt) => void prompts.push(prompt);
+	await s.ask("What's overdue?");
+	s.tell("The person edited your notes.");
+	s.tell("The person edited your notes again.");
+	await s.ask("And tomorrow?");
+	expect(prompts[1].map((b: { text: string }) => b.text)).toEqual(["The person edited your notes again.", `${SENT}\n\nAnd tomorrow?`]);
+	await s.ask("And next week?");
+	expect(prompts[2]).toHaveLength(1);
+	// A new session's recap says it anyway.
+	s.tell("The person edited your notes.");
+	s.renew();
+	await s.ask("And after that?");
+	expect(prompts[3].map((b: { text: string }) => b.text).join("\n")).not.toContain("edited your notes");
+	expect(prompts[3].at(-2).text).toStartWith("This continues an earlier conversation");
 });

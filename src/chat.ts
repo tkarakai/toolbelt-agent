@@ -170,12 +170,7 @@ export class Chat {
 	 * between them, and how many such messages come before (`hidden`).
 	 */
 	visible(turns = VISIBLE_TURNS): { messages: Message[]; hidden: number } {
-		const copy = (m: Message): Message => ({ ...m, ...(m.tool ? { tool: { ...m.tool } } : {}) });
-		const isTurn = (m: Message) => m.role === "user" || m.role === "assistant";
-		let from = this.messages.length;
-		for (let seen = 0; from > 0 && seen < turns; ) if (isTurn(this.messages[--from]!)) seen++;
-		const hidden = this.messages.slice(0, from).filter(isTurn).length;
-		return { messages: (hidden ? this.messages.slice(from) : this.messages).map(copy), hidden };
+		return visibleOf(this.messages, turns);
 	}
 
 	/** The last thing the agent said, for the ask bar's one-line summary. */
@@ -209,6 +204,16 @@ export class Chat {
 	get empty() {
 		return this.messages.length === 0;
 	}
+}
+
+/** `Chat.visible` of any messages (the ongoing conversation's, with older parts loaded before them). */
+export function visibleOf(messages: readonly Message[], turns = VISIBLE_TURNS): { messages: Message[]; hidden: number } {
+	const copy = (m: Message): Message => ({ ...m, ...(m.tool ? { tool: { ...m.tool } } : {}) });
+	const isTurn = (m: Message) => m.role === "user" || m.role === "assistant";
+	let from = messages.length;
+	for (let seen = 0; from > 0 && seen < turns; ) if (isTurn(messages[--from]!)) seen++;
+	const hidden = messages.slice(0, from).filter(isTurn).length;
+	return { messages: (hidden ? messages.slice(from) : messages).map(copy), hidden };
 }
 
 function strip(call: ToolCall): Partial<ToolCall> {

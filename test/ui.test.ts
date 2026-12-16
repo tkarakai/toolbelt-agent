@@ -181,7 +181,7 @@ test("the agents settings say how long chats are kept and offer Delete all", () 
 	expect((t.children.find((c) => c.type === "card" && (c as any).id === "saved") as any).actions[0]).toMatchObject({ id: "clear-threads", tone: "destructive" });
 });
 
-test("one ongoing conversation: no new chat, no saved chats to open, and its settings say how it's kept", () => {
+test("one ongoing conversation: notes instead of new chat and saved chats, and its settings say how it's kept", () => {
 	const settings: Settings = { ...DEFAULTS, active: "claude", ongoing: true };
 	const threads = [thread("cccccc1", 1), thread("cccccc2", 2)];
 	const messages: Message[] = [
@@ -191,18 +191,46 @@ test("one ongoing conversation: no new chat, no saved chats to open, and its set
 		{ role: "user", text: "And today?", at: 4 },
 	];
 	const panel = view({ settings, threads, messages });
-	expect(panel.actions!.map((a) => a.id)).toEqual(["collapse", "settings"]);
+	expect(panel.actions!.map((a) => a.id)).toEqual(["notes", "collapse", "settings"]);
+	expect(panel.actions![0]).toMatchObject({ label: "Notes", icon: "notebook-pen" });
+	expect(view({ settings, threads, messages, status: "working" }).actions!.map((a) => a.id)).toEqual(["stop", "notes", "settings"]);
 	// The date where a new session started shows as a note in the conversation.
 	expect((panel.children[0] as any).messages[2]).toMatchObject({ role: "system", text: "Tuesday, November 24 at 9:05 AM" });
 	const bar = view({ settings, threads, messages, collapsed: true });
-	expect(bar.actions!.map((a) => a.id)).toEqual(["expand", "settings"]);
+	expect(bar.actions!.map((a) => a.id)).toEqual(["expand", "notes", "settings"]);
 	expect(askSuggestions({ settings, threads })).toEqual(SUGGESTIONS);
 	expect(Object.keys(actions({ settings, threads })).some((id) => id.startsWith("thread:"))).toBe(false);
 	const form = view({ settings, threads, page: { view: "agents" } }).children.find((c) => c.type === "form") as any;
 	expect(form.fields.map((f: any) => [f.id, f.value])).toEqual([["keep", "30"], ["ongoing", true]]);
-	expect(form.fields[0].description).toContain("fall off its start");
+	expect(form.fields[0].description).toContain("Parts of the conversation older than this are deleted");
+	// Earlier parts, on hand or in the archive, load on request.
+	const conversation = (s: Partial<ViewState>) => view({ settings, messages, ...s }).children[0] as any;
+	expect(conversation({}).more).toBeUndefined();
+	expect(conversation({ previous: true }).more).toEqual({ id: "earlier", label: "Load previous parts…" });
+	expect(conversation({ earlier: 12 }).more).toEqual({ id: "earlier", label: "Load previous parts…" });
 	// While the agent catches up on the conversation (a break's notes), the title bar says so.
 	expect(view({ settings, messages, status: "starting", compacting: true }).subtitle).toBe("via Claude Code · catching up on the conversation…");
+});
+
+test("the ongoing conversation's notes: read and edited in the window, saying who wrote them", () => {
+	const settings: Settings = { ...DEFAULTS, active: "model-api", ongoing: true };
+	const page = { view: "notes" } as const;
+	const notesOf = (s: Partial<ViewState>) => {
+		const tree = view({ settings, page, ...s });
+		expect(tree).toMatchObject({ mode: "panel", subtitle: "Notes", actions: [{ id: "chat" }] });
+		return (tree.children.find((c) => c.type === "form") as any).fields[0];
+	};
+	expect(notesOf({ notes: null })).toMatchObject({ type: "textarea", id: "text", value: "", markdown: true, placeholder: "No notes yet." });
+	expect(notesOf({ notes: null }).description).toStartWith("Direct writes them after ten minutes of quiet.");
+	const NOW = new Date(2026, 11, 15, 9, 5).getTime();
+	const written = notesOf({ notes: { text: "Offsite for 30 people.", at: NOW - 3_600_000 }, now: NOW });
+	expect(written.value).toBe("Offsite for 30 people.");
+	expect(written.description).toBe("Written by the agent, covering the conversation up to Tue, Dec 15 at 8:05 AM. Saved when you click away or press ⌘↵.");
+	expect(notesOf({ notes: { text: "Mine.", at: 0, edited: NOW - 120_000 }, now: NOW }).description).toStartWith("Edited by you 2 min ago.");
+	expect(notesOf({ settings: { ...settings, active: "claude" }, notes: null }).description).toStartWith("Only Direct writes notes. Notes you write here are used with any agent.");
+	// Not without the ongoing conversation.
+	expect(view({ settings: { ...settings, ongoing: false }, page }).subtitle).not.toBe("Notes");
+	expect(FORMS.notes).toEqual({ effect: "write" });
 });
 
 const v = (key: string, value: string, secret = false) => ({ key, value, selected: true, secret });

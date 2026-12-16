@@ -1,6 +1,7 @@
 // One ongoing conversation (experimental, `Settings.ongoing`): instead of separate chats, the person
-// keeps talking in one conversation that never needs a new chat. It reopens after a restart, and what
-// it shows grows (older messages fall off by the Keep chats period, `trimConversation`).
+// keeps talking in one conversation that never needs a new chat. It reopens after a restart and keeps
+// growing: its recent parts stay with it, older ones move to an archive the window loads on request
+// (`splitOff`, `Archive` in threads.ts), and what's older than the Keep chats period is deleted.
 //
 // The agent's context can't grow with it, so the conversation is made of sessions. After a quiet spell
 // (`BREAK_AFTER_MS`) the next question opens a new agent session, shown as a date between the
@@ -25,15 +26,23 @@ export const NOTES_WAIT_MS = 20_000;
 /** How much of the last messages a new session is told word for word: less beside notes, more without them. */
 export const WINDOW_WITH_NOTES = 3000;
 export const WINDOW = 8000;
-/** At most this many of the person's messages and the agent's answers are kept (with the steps between them). */
-export const MAX_TURNS = 1000;
+/**
+ * The conversation's parts (sessions, between the dates where the person came back) that stay with it:
+ * the last `RECENT_PARTS`, fewer when they hold more than `RECENT_TURNS` of the person's messages and
+ * the agent's answers. Older whole parts move to the archive (`splitOff`); the last part always stays.
+ */
+export const RECENT_PARTS = 3;
+export const RECENT_TURNS = 200;
 /** Tool calls keep their input and output only among the last this many messages: older ones keep their line. */
 export const DETAIL_TURNS = 100;
 /** The ongoing conversation's title among saved chats (when the setting is turned off again). */
 export const ONGOING_TITLE = "Ongoing conversation";
 
-/** The agent's notes on the conversation, and the time of the last message they cover. */
-export type Notes = { text: string; at: number };
+/**
+ * The agent's notes on the conversation, and the time of the last message they cover. `edited`: when
+ * the person last changed them (on the Notes page); the agent's next notes build on their version.
+ */
+export type Notes = { text: string; at: number; edited?: number };
 
 const DAY = 86_400_000;
 const isTurn = (m: Message) => m.role === "user" || m.role === "assistant";
@@ -59,6 +68,38 @@ export function notesStale(notes: Notes | null, messages: readonly Message[]): b
 	return last !== null && (!notes || notes.at < last);
 }
 
+/** Where a new part of the conversation starts: the date between the messages (`separator`), the only system message with a time. */
+export const isSeparator = (m: Message) => m.role === "system" && m.at !== undefined;
+
+/** The conversation split into its parts, oldest first: each after the first starts with its date. */
+export function partsOf(messages: readonly Message[]): Message[][] {
+	const parts: Message[][] = [[]];
+	for (const m of messages) {
+		if (isSeparator(m) && parts.at(-1)!.length) parts.push([]);
+		parts.at(-1)!.push(m);
+	}
+	return parts[0]!.length ? parts : [];
+}
+
+/** How many of the person's messages and the agent's answers there are. */
+export const turnsIn = (messages: readonly Message[]) => messages.filter(isTurn).length;
+
+/**
+ * Takes the oldest whole parts off the conversation's start, in place, while it has more than
+ * `RECENT_PARTS` of them or more than `RECENT_TURNS` turns (never its last part). Returns them,
+ * oldest first, for the archive.
+ */
+export function splitOff(messages: Message[]): Message[][] {
+	const parts = partsOf(messages);
+	let turns = turnsIn(messages);
+	let n = 0;
+	while (parts.length - n > 1 && (parts.length - n > RECENT_PARTS || turns > RECENT_TURNS)) turns -= turnsIn(parts[n++]!);
+	if (!n) return [];
+	const moved = parts.slice(0, n);
+	messages.splice(0, moved.reduce((size, p) => size + p.length, 0));
+	return moved;
+}
+
 /** What shows between the messages where a new session starts: when the person came back. */
 export function separator(at: number): Message {
 	const when = new Date(at).toLocaleString("en-US", { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -76,14 +117,19 @@ export function carryOver(notes: string | null, earlier: Chat, size = notes ? WI
 	return `This continues your ongoing conversation with the person: its earlier sessions are out of your sight. Your notes on them:\n\n${notes.trim()}${window ? `\n\nThe last messages before this session (oldest first):\n\n${window}` : ""}`;
 }
 
+/** Where the Keep chats period starts: what's older is deleted. Null when nothing is deleted for age. */
+export function keepSince(keep: Keep, now: number): number | null {
+	const days = keep === "30" ? 30 : keep === "90" ? 90 : null;
+	return days === null ? null : now - days * DAY;
+}
+
 /**
- * Keeps the ongoing conversation within bounds, in place: messages from before the Keep chats period
- * and beyond `MAX_TURNS` fall off its start, a question with its answer at a time, and tool calls
- * before the last `DETAIL_TURNS` messages lose their input and output. Returns whether it changed.
+ * Keeps the ongoing conversation's recent parts within the Keep chats period, in place: messages from
+ * before it fall off the start, a question with its answer at a time, and tool calls before the last
+ * `DETAIL_TURNS` messages lose their input and output. Returns whether it changed.
  */
 export function trimConversation(messages: Message[], keep: Keep, now: number): boolean {
-	const days = keep === "30" ? 30 : keep === "90" ? 90 : null;
-	const since = days === null ? -Infinity : now - days * DAY;
+	const since = keepSince(keep, now) ?? -Infinity;
 	let turns = 0;
 	let from = 0;
 	let detailsFrom = 0;
@@ -92,7 +138,7 @@ export function trimConversation(messages: Message[], keep: Keep, now: number): 
 		if (!isTurn(m)) continue;
 		turns++;
 		if (turns === DETAIL_TURNS) detailsFrom = i;
-		if (turns > MAX_TURNS || (m.at !== undefined && m.at < since)) {
+		if (m.at !== undefined && m.at < since) {
 			// Cut at the next question, so no answer is left without it.
 			from = messages.findIndex((x, j) => j > i && x.role === "user");
 			if (from < 0) from = messages.length;
@@ -117,7 +163,7 @@ export function trimConversation(messages: Message[], keep: Keep, now: number): 
 export type Retired = { id: string; agent: string | null };
 
 export type OngoingOptions = {
-	session: Pick<AgentSession, "chat" | "busy" | "renewed" | "session" | "notes" | "renew">;
+	session: Pick<AgentSession, "chat" | "busy" | "renewed" | "session" | "notes" | "renew" | "tell">;
 	/** The notes changed, or the conversation moved to a new session: save it. */
 	saved: () => void;
 	/** The agent's records of a session nothing will reopen can go. */
@@ -150,6 +196,23 @@ export class Ongoing {
 	reset(notes: Notes | null = null) {
 		this.notes = notes;
 		this.tried = 0;
+	}
+
+	/**
+	 * The person changed the notes (the Notes page): theirs from now on. The next notes build on them,
+	 * and an agent session already open is told them with the next question (a new one is told them
+	 * anyway). Empty: no notes, and the agent writes new ones. Returns whether they changed.
+	 */
+	edit(text: string): boolean {
+		const next = text.replace(/\s+$/, "").replace(/^\s*\n/, "");
+		if (next === (this.notes?.text ?? "")) return false;
+		// What the notes cover stays: the person corrected them, the conversation didn't move on.
+		this.notes = next.trim() ? { text: next, at: this.notes?.at ?? 0, edited: this.now } : null;
+		this.tried = 0;
+		const s = this.o.session;
+		if (s.session && !s.renewed) s.tell(this.notes ? `The person edited your notes on this conversation. Go by them from now on:\n\n${this.notes.text}` : "The person cleared your notes on this conversation: don't go by them any more.");
+		this.o.saved();
+		return true;
 	}
 
 	/**
@@ -196,17 +259,19 @@ export class Ongoing {
 	}
 
 	/**
-	 * Brings the notes up to date (from the agents that write them, `AgentSession.notes`), once per
-	 * last message unless `retry`.
+	 * Brings the notes up to date (from the agents that write them, `AgentSession.notes`, building on
+	 * the notes as they are), once per last message unless `retry`. Notes the person edits meanwhile
+	 * win: the new ones are dropped, and written again from theirs next time.
 	 */
 	writeNotes(upTo: number | null, retry = false): Promise<void> {
 		if (this.noting) return this.noting;
 		if (upTo === null || (this.notes && this.notes.at >= upTo) || (!retry && this.tried >= upTo)) return Promise.resolve();
 		this.tried = upTo;
+		const base = this.notes;
 		this.noting = this.o.session
-			.notes(NOTES_WAIT_MS)
+			.notes(NOTES_WAIT_MS, base)
 			.then((text) => {
-				if (!text) return;
+				if (!text || this.notes !== base) return;
 				this.notes = { text, at: upTo };
 				this.o.saved();
 			})

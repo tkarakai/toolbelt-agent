@@ -126,6 +126,8 @@ export class AgentSession {
 	 * through `close`, so a session opened ahead of the question (`prepare`) still gets it.
 	 */
 	private renewing = false;
+	/** Said before the next question in this session (`tell`), unless it opens a new one with a recap. */
+	private aside: string | null = null;
 
 	/** The Model API agent is summarizing the chat and the answer waits for it (`_meta.toolbelt.compacting`). */
 	compacting = false;
@@ -181,10 +183,12 @@ export class AgentSession {
 			this.o.changed();
 			const intro = this.told || !introFor(this.agentId) ? [] : [{ type: "text", text: introFor(this.agentId) }];
 			if (this.recap) intro.push({ type: "text", text: this.recap });
+			else if (this.aside) intro.push({ type: "text", text: this.aside });
 			// Every message says when it was sent: a chat can be picked up again days later.
 			const prompt = [...intro, { type: "text", text: `${sentAt(this.o.now?.() ?? new Date())}\n\n${o.spoken ? `${SPOKEN}\n\n` : ""}${text.trim()}` }];
 			this.told = true;
 			this.recap = null;
+			this.aside = null;
 			this.unused = false;
 			const { stopReason } = await client.prompt(sessionId, prompt, this.inViewMeta(this.agentId));
 			this.chat.settle();
@@ -223,13 +227,23 @@ export class AgentSession {
 	}
 
 	/**
-	 * Asks the agent for its notes on the conversation (`_toolbelt/notes`): a running summary for the
-	 * session after this one. Only the notes agent (`NOTES_AGENT`) writes them; its saved session is
-	 * reopened when it isn't open (after a restart). Null when it can't (another agent, a session not
-	 * asked anything, a failure) or takes longer than `ms`. Changes nothing in the chat. Not while an
-	 * answer is written; a question's `before` may call it (the ongoing conversation's break).
+	 * Something the agent is told with the next question in this session, before it (the person edited
+	 * the ongoing conversation's notes). Not sent when that question opens a new session with a recap,
+	 * which says it anyway; the latest one wins.
 	 */
-	async notes(ms: number): Promise<string | null> {
+	tell(text: string) {
+		this.aside = text;
+	}
+
+	/**
+	 * Asks the agent for its notes on the conversation (`_toolbelt/notes`): a running summary for the
+	 * session after this one, built on the notes as they are (`current`, which the person may have
+	 * edited). Only the notes agent (`NOTES_AGENT`) writes them; its saved session is reopened when it
+	 * isn't open (after a restart). Null when it can't (another agent, a session not asked anything, a
+	 * failure) or takes longer than `ms`. Changes nothing in the chat. Not while an answer is written;
+	 * a question's `before` may call it (the ongoing conversation's break).
+	 */
+	async notes(ms: number, current: { text: string; edited?: number } | null = null): Promise<string | null> {
 		if (this.status === "working") return null;
 		try {
 			if (!this.client || this.client.closed || !this.sessionId) {
@@ -247,7 +261,7 @@ export class AgentSession {
 			if (this.agentId !== NOTES_AGENT || this.unused || !client || !this.sessionId) return null;
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const r = await Promise.race([
-				client.ext<{ text?: unknown }>("_toolbelt/notes", { sessionId: this.sessionId }),
+				client.ext<{ text?: unknown }>("_toolbelt/notes", { sessionId: this.sessionId, ...(current ? { notes: current.text, edited: current.edited !== undefined } : {}) }),
 				new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), ms))),
 			]).finally(() => clearTimeout(timer));
 			if (!r) this.o.log?.(`notes: no answer within ${Math.round(ms / 1000)} s`);
@@ -360,6 +374,7 @@ export class AgentSession {
 		this.problem = null;
 		this.resume = null;
 		this.renewing = false;
+		this.aside = null;
 		this.session = null;
 		this.o.changed();
 	}
@@ -371,6 +386,7 @@ export class AgentSession {
 		this.problem = null;
 		this.resume = saved;
 		this.renewing = false;
+		this.aside = null;
 		this.session = saved.sessionId ? { id: saved.sessionId, agent: saved.agent } : null;
 		this.o.changed();
 	}

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Message } from "@toolbelt/sdk";
 import { Chat } from "../src/chat";
-import { BREAK_AFTER_MS, breakDue, carryOver, DETAIL_TURNS, lastAt, MAX_TURNS, NOTES_AFTER_MS, notesStale, Ongoing, separator, trimConversation, WINDOW_WITH_NOTES, type Retired } from "../src/ongoing";
+import { BREAK_AFTER_MS, breakDue, carryOver, DETAIL_TURNS, keepSince, lastAt, NOTES_AFTER_MS, notesStale, Ongoing, partsOf, RECENT_PARTS, RECENT_TURNS, separator, splitOff, trimConversation, turnsIn, WINDOW_WITH_NOTES, type Notes, type Retired } from "../src/ongoing";
 
 const H = 3_600_000;
 const DAY = 24 * H;
@@ -66,11 +66,14 @@ test("the conversation keeps the Keep chats period, a question with its answer a
 	expect(forever).toHaveLength(messages.length);
 });
 
-test("the conversation keeps at most MAX_TURNS messages, and only the last ones keep their tools' details", () => {
-	const messages = Array.from({ length: MAX_TURNS / 2 + 10 }, (_, i) => exchange(NOW - (1000 - i) * 60_000, `Q${i}`)).flat();
+test("a conversation kept until it's deleted keeps every message; only the last ones keep their tools' details", () => {
+	const messages = Array.from({ length: 1500 }, (_, i) => exchange(NOW - (2000 - i) * 60_000, `Q${i}`)).flat();
 	expect(trimConversation(messages, "forever", NOW)).toBe(true);
-	expect(messages.filter((m) => m.role === "user" || m.role === "assistant")).toHaveLength(MAX_TURNS);
-	expect(messages[0]).toMatchObject({ role: "user", text: "Q10" });
+	expect(turnsIn(messages)).toBe(3000);
+	expect(messages[0]).toMatchObject({ role: "user", text: "Q0" });
+	expect(keepSince("forever", NOW)).toBeNull();
+	expect(keepSince("off", NOW)).toBeNull();
+	expect(keepSince("90", NOW)).toBe(NOW - 90 * DAY);
 	const tools = messages.filter((m) => m.role === "tool");
 	const detailed = tools.filter((m) => m.tool?.detail !== undefined);
 	expect(detailed.length).toBe(DETAIL_TURNS / 2);
@@ -79,10 +82,32 @@ test("the conversation keeps at most MAX_TURNS messages, and only the last ones 
 	expect(trimConversation(messages, "forever", NOW)).toBe(false);
 });
 
+test("the conversation's parts start where the person came back; its oldest whole parts move out, never its last", () => {
+	const part = (at: number, n: number, first = false): Message[] => [...(first ? [] : [separator(at)]), ...Array.from({ length: n }, (_, i) => exchange(at + i * 60_000, `Q${at}-${i}`)).flat()];
+	const notice: Message = { role: "system", text: "Moved KEY into the Keychain." };
+	const five = [...part(NOW - 5 * DAY, 2, true), notice, ...part(NOW - 4 * DAY, 2), ...part(NOW - 3 * DAY, 2), ...part(NOW - 2 * DAY, 2), ...part(NOW - DAY, 2)];
+	// A notice without a time isn't where a part starts.
+	expect(partsOf(five).map((p) => turnsIn(p))).toEqual([4, 4, 4, 4, 4]);
+	expect(partsOf([])).toEqual([]);
+	const moved = splitOff(five);
+	expect(moved).toHaveLength(5 - RECENT_PARTS);
+	expect(moved[0]!.at(-1)).toEqual(notice);
+	expect(moved[1]![0]).toEqual(separator(NOW - 4 * DAY));
+	expect(partsOf(five)).toHaveLength(RECENT_PARTS);
+	expect(five[0]).toEqual(separator(NOW - 3 * DAY));
+	expect(splitOff(five)).toEqual([]);
+	// Many messages in few parts: the older parts go too, but the last part stays whole.
+	const big = [...part(NOW - 3 * DAY, 10, true), ...part(NOW - 2 * DAY, RECENT_TURNS / 2 + 10)];
+	expect(splitOff(big).map((p) => turnsIn(p))).toEqual([20]);
+	expect(turnsIn(big)).toBe(RECENT_TURNS + 20);
+	expect(splitOff(big)).toEqual([]);
+});
+
 /** A stand-in for the agent session: the chat, and what `Ongoing` asks of it. */
-function rig(messages: Message[], o: { notes?: (ms: number) => Promise<string | null>; quiet?: boolean } = {}) {
+function rig(messages: Message[], o: { notes?: (ms: number, current: Notes | null) => Promise<string | null>; quiet?: boolean } = {}) {
 	let now = NOW;
 	const calls: string[] = [];
+	const told: string[] = [];
 	const retired: (Retired | null)[] = [];
 	let saves = 0;
 	const session = {
@@ -90,7 +115,8 @@ function rig(messages: Message[], o: { notes?: (ms: number) => Promise<string | 
 		busy: false,
 		renewed: false,
 		session: { id: "old-session", agent: "model-api" } as Retired | null,
-		notes: async (ms: number) => (calls.push(`notes ${ms}`), o.notes ? o.notes(ms) : "The person plans an offsite."),
+		notes: async (ms: number, current: Notes | null = null) => (calls.push(`notes ${ms}`), o.notes ? o.notes(ms, current) : "The person plans an offsite."),
+		tell: (text: string) => void told.push(text),
 		renew() {
 			calls.push("renew");
 			this.renewed = true;
@@ -98,7 +124,7 @@ function rig(messages: Message[], o: { notes?: (ms: number) => Promise<string | 
 		},
 	};
 	const ongoing = new Ongoing({ session, saved: () => saves++, retire: (old) => retired.push(old), quiet: () => o.quiet ?? true, now: () => now });
-	return { ongoing, session, calls, retired, saves: () => saves, at: (t: number) => (now = t) };
+	return { ongoing, session, calls, told, retired, saves: () => saves, at: (t: number) => (now = t) };
 }
 
 test("after a quiet spell the notes are written once; after a longer one the session ends, not the conversation", async () => {
@@ -182,4 +208,51 @@ test("a new session is told the notes with a short window, or a longer one when 
 	expect(r.ongoing.recap(r.session.chat)).toContain("Plan the offsite");
 	r.ongoing.reset();
 	expect(r.ongoing.recap(r.session.chat)).toStartWith("This continues an earlier conversation");
+});
+
+test("the person's notes are theirs from now on: an open session is told them, and the next notes build on them", async () => {
+	const seen: (Notes | null)[] = [];
+	const r = rig(exchange(NOW - 3 * H), { notes: async (_ms, current) => (seen.push(current), "Offsite for 30 people at Lakeside Lodge, booked.") });
+	r.ongoing.reset({ text: "Offsite for 30 people.", at: NOW - 3 * H + 2 });
+	r.at(NOW + 1000);
+	expect(r.ongoing.edit("Offsite for 30 people at Lakeside Lodge.\n\n")).toBe(true);
+	expect(r.ongoing.notes).toEqual({ text: "Offsite for 30 people at Lakeside Lodge.", at: NOW - 3 * H + 2, edited: NOW + 1000 });
+	expect(r.saves()).toBe(1);
+	expect(r.told).toEqual(["The person edited your notes on this conversation. Go by them from now on:\n\nOffsite for 30 people at Lakeside Lodge."]);
+	// The same text again changes nothing.
+	expect(r.ongoing.edit("Offsite for 30 people at Lakeside Lodge.")).toBe(false);
+	// Something said since: the next notes are written from the person's version.
+	r.session.chat.messages.push(...exchange(NOW + 2000, "Book it.", "Booked."));
+	await r.ongoing.writeNotes(NOW + 2002);
+	expect(seen).toEqual([{ text: "Offsite for 30 people at Lakeside Lodge.", at: NOW - 3 * H + 2, edited: NOW + 1000 }]);
+	expect(r.ongoing.notes).toEqual({ text: "Offsite for 30 people at Lakeside Lodge, booked.", at: NOW + 2002 });
+	// Cleared: no notes, and the session is told not to go by them.
+	expect(r.ongoing.edit("  ")).toBe(true);
+	expect(r.ongoing.notes).toBeNull();
+	expect(r.told.at(-1)).toBe("The person cleared your notes on this conversation: don't go by them any more.");
+});
+
+test("notes edited while the agent writes new ones stay the person's, and are built on next time", async () => {
+	let finish: (text: string) => void = () => {};
+	const r = rig(exchange(NOW - H), { notes: () => new Promise((resolve) => (finish = resolve)) });
+	const writing = r.ongoing.writeNotes(NOW - H + 2);
+	r.ongoing.edit("Mine.");
+	finish("The agent's.");
+	await writing;
+	expect(r.ongoing.notes?.text).toBe("Mine.");
+	// Notes the person wrote from nothing cover nothing yet: the agent's next ones fold the conversation in.
+	expect(notesStale(r.ongoing.notes, r.session.chat.messages)).toBe(true);
+	r.at(NOW + NOTES_AFTER_MS);
+	const ticking = r.ongoing.tick();
+	finish("Mine, and the offsite.");
+	expect(await ticking).toBe("notes");
+	expect(r.ongoing.notes?.text).toBe("Mine, and the offsite.");
+});
+
+test("a session that a break renewed isn't told the edit: its recap has the notes anyway", () => {
+	const r = rig(exchange(NOW - 3 * H));
+	r.session.renewed = true;
+	r.ongoing.edit("Mine.");
+	expect(r.told).toEqual([]);
+	expect(r.ongoing.recap(r.session.chat)).toContain("Your notes on them:\n\nMine.");
 });
