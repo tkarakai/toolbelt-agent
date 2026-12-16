@@ -177,8 +177,32 @@ test("the history groups chats by when they were used, pinned first, and searche
 test("the agents settings say how long chats are kept and offer Delete all", () => {
 	const t = view({ page: { view: "agents" }, threads: [thread("cccccc1", 1)] });
 	const form = t.children.find((c) => c.type === "form") as any;
-	expect(form.fields.map((f: any) => [f.id, f.value])).toEqual([["keep", "30"], ["recent", true]]);
+	expect(form.fields.map((f: any) => [f.id, f.value])).toEqual([["keep", "30"], ["recent", true], ["ongoing", false]]);
 	expect((t.children.find((c) => c.type === "card" && (c as any).id === "saved") as any).actions[0]).toMatchObject({ id: "clear-threads", tone: "destructive" });
+});
+
+test("one ongoing conversation: no new chat, no saved chats to open, and its settings say how it's kept", () => {
+	const settings: Settings = { ...DEFAULTS, active: "claude", ongoing: true };
+	const threads = [thread("cccccc1", 1), thread("cccccc2", 2)];
+	const messages: Message[] = [
+		{ role: "user", text: "What's overdue?", at: 1 },
+		{ role: "assistant", text: "Three tasks.", at: 2 },
+		{ role: "system", text: "Tuesday, November 24 at 9:05 AM", at: 3 },
+		{ role: "user", text: "And today?", at: 4 },
+	];
+	const panel = view({ settings, threads, messages });
+	expect(panel.actions!.map((a) => a.id)).toEqual(["collapse", "settings"]);
+	// The date where a new session started shows as a note in the conversation.
+	expect((panel.children[0] as any).messages[2]).toMatchObject({ role: "system", text: "Tuesday, November 24 at 9:05 AM" });
+	const bar = view({ settings, threads, messages, collapsed: true });
+	expect(bar.actions!.map((a) => a.id)).toEqual(["expand", "settings"]);
+	expect(askSuggestions({ settings, threads })).toEqual(SUGGESTIONS);
+	expect(Object.keys(actions({ settings, threads })).some((id) => id.startsWith("thread:"))).toBe(false);
+	const form = view({ settings, threads, page: { view: "agents" } }).children.find((c) => c.type === "form") as any;
+	expect(form.fields.map((f: any) => [f.id, f.value])).toEqual([["keep", "30"], ["ongoing", true]]);
+	expect(form.fields[0].description).toContain("fall off its start");
+	// While the agent catches up on the conversation (a break's notes), the title bar says so.
+	expect(view({ settings, messages, status: "starting", compacting: true }).subtitle).toBe("via Claude Code · catching up on the conversation…");
 });
 
 const v = (key: string, value: string, secret = false) => ({ key, value, selected: true, secret });

@@ -58,3 +58,24 @@ test("a damaged index or bad entries load as nothing rather than failing", () =>
 	expect(new Threads(dir).list()).toEqual([]);
 	expect(() => t.save(make("../x", 1))).toThrow();
 });
+
+test("the ongoing conversation is saved with the agent's notes, found again, and never pruned as a whole", () => {
+	const dir = mkdtempSync(join(tmpdir(), "agent-threads-"));
+	const t = new Threads(dir);
+	const now = 100 * DAY;
+	t.save(make("chat0001", now - DAY));
+	expect(t.ongoing()).toBeUndefined();
+	t.save(make("ongoing1", now - 400 * DAY, { title: "Ongoing conversation", ongoing: true, notes: { text: "Offsite for 30 people.", at: now - 400 * DAY } }));
+	const again = new Threads(dir);
+	expect(again.ongoing()).toMatchObject({ id: "ongoing1", ongoing: true });
+	expect(again.load("ongoing1")).toMatchObject({ notes: { text: "Offsite for 30 people.", at: now - 400 * DAY } });
+	expect(again.load("chat0001")?.notes).toBeNull();
+	expect(again.prune("30", now)).toEqual([]);
+	expect(again.get("ongoing1")).toBeDefined();
+	// A chat that becomes the ongoing conversation.
+	again.update("chat0001", { ongoing: true });
+	expect(new Threads(dir).get("chat0001")?.ongoing).toBe(true);
+	// Damaged notes load as none.
+	writeFileSync(join(dir, "threads", "ongoing1.json"), JSON.stringify({ messages: [], sessionId: null, notes: { text: 5 } }));
+	expect(new Threads(dir).load("ongoing1")?.notes).toBeNull();
+});

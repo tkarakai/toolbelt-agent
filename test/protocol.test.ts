@@ -143,6 +143,26 @@ describe("every page renders with declared ids, and events answer", () => {
 		clean();
 	});
 
+	test("one ongoing conversation: a saved chat on screen becomes it, and other chats can't be started or opened", async () => {
+		expect(await host.event("floating", "thread:chatthree3")).toMatchObject({ handled: true });
+		expect(await host.event("floating", "field", { form: "conversations", field: "ongoing", value: true })).toMatchObject({ handled: true });
+		expect(new Threads(root).ongoing()).toMatchObject({ id: "chatthree3", title: "Ongoing conversation" });
+		expect(await host.event("floating", "done")).toMatchObject({ handled: true });
+		expect(tree()).toMatchObject({ mode: "panel" });
+		expect(tree().actions.map((a: { id: string }) => a.id)).toEqual(["collapse", "settings"]);
+		for (const name of ["new-chat", "history", "thread:chatone1"]) expect(await host.event("floating", name)).toMatchObject({ handled: false });
+		expect(await host.event("floating", "open-thread", { rowId: "chatone1" })).toMatchObject({ handled: false });
+		expect(await host.event("floating", "collapse")).toMatchObject({ handled: true });
+		expect(tree().suggestions.some((s: { id: string }) => s.id.startsWith("thread:"))).toBe(false);
+		expect(await host.event("floating", "expand")).toMatchObject({ handled: true });
+		// Turned off, the chats are back, the ongoing conversation among them.
+		expect(await host.event("floating", "field", { form: "conversations", field: "ongoing", value: false })).toMatchObject({ handled: true });
+		expect(await host.event("floating", "history")).toMatchObject({ handled: true });
+		expect(JSON.stringify(tree())).toContain("Ongoing conversation");
+		expect(await host.event("floating", "chat")).toMatchObject({ handled: true });
+		clean();
+	});
+
 	test("an event the window doesn't know, or from an instance that isn't the person's, isn't handled", async () => {
 		expect(await host.event("floating", "nonsense")).toMatchObject({ handled: false });
 		expect(await host.event("floating", "thread:nosuchchat")).toMatchObject({ handled: false });

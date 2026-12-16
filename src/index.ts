@@ -14,6 +14,7 @@ import { customId, exists, findCustom, isCustom, loadSettings, MODEL_API_DEFAULT
 import { VISIBLE_TURNS } from "./chat";
 import { HEARD, Talk } from "./talk";
 import { newId, Threads, titleOf, type Keep } from "./threads";
+import { carryOver, Ongoing, ONGOING_TITLE, trimConversation, type Retired } from "./ongoing";
 import { actions, dirty, EARLIER_STEP, floating, FORMS, SUGGESTIONS, type ModelList, type Page, type SpeechModels, type TestResult } from "./ui";
 import { IDLE_CLOSE, LONG_WAITS, type VoiceSettings } from "./settings";
 import { cleanPhrasing, defaultOf, parse as parseTuning, PHRASE_KINDS, tuningFor } from "./voice/tuning";
@@ -42,6 +43,8 @@ threads.prune(settings.keep);
 /** The saved chat on screen (null until a new chat's first question, or when chats aren't saved). */
 let thread: string | null = null;
 let search = "";
+/** Checks the ongoing conversation once a minute: notes after a quiet spell, a new session after a longer one. */
+let ticker: ReturnType<typeof setInterval> | null = null;
 
 // While an answer streams, render about ten times a second at most.
 let pending: ReturnType<typeof setTimeout> | null = null;
@@ -68,6 +71,9 @@ const options: Omit<SessionOptions, "resolve"> = {
 	discarded: (agentId, sessionId) => {
 		if (agentId === PREPARED_AGENT && /^[0-9a-f-]{36}$/.test(sessionId)) rmSync(join(data, "model-api", sessionId), { recursive: true, force: true });
 	},
+	// A new session in a conversation: the ongoing one carries over the agent's notes and the last
+	// messages; a chat continued in a new session, its messages.
+	recap: (earlier) => (settings.ongoing ? ongoing.recap(earlier) : carryOver(null, earlier)),
 };
 
 /** The conversation, always with the agent in use (its saved setup, never a draft). */
@@ -76,6 +82,19 @@ const session = new AgentSession({
 	resolve: async () => resolveConnection(connection(settings, settings.active ?? "claude")!, await searchPath(), secret, data),
 	agentKey: () => settings.active,
 });
+
+/** The one ongoing conversation (experimental `Settings.ongoing`, see ongoing.ts): its notes and breaks. */
+const ongoing = new Ongoing({
+	session,
+	saved: () => persist(),
+	retire: (old) => retire(old),
+	quiet: () => !talk.speaking && !talk.hearing,
+});
+
+/** The Direct agent's records of a session the ongoing conversation moved on from: nothing reopens it. */
+function retire(old: Retired | null) {
+	if (old?.agent === PREPARED_AGENT && /^[0-9a-f-]{36}$/.test(old.id)) rmSync(join(data, "model-api", old.id), { recursive: true, force: true });
+}
 
 /** The local model to keep loaded: the Model API agent's, when it's in use, on this Mac, and asked for. */
 function keepTarget(): Config | null {
@@ -150,10 +169,13 @@ function persist() {
 	const now = Date.now();
 	const meta = thread ? threads.get(thread) : undefined;
 	if (thread && !meta) return; // deleted while on screen
+	// A new chat becomes the ongoing conversation while that's on and there isn't one yet.
+	const isOngoing = meta ? meta.ongoing === true : settings.ongoing && !threads.ongoing();
+	if (isOngoing) trimConversation(messages, settings.keep, now);
 	const id = thread ?? newId();
 	threads.save({
 		id,
-		title: meta?.title ?? titleOf(first.text),
+		title: meta?.title ?? (isOngoing ? ONGOING_TITLE : titleOf(first.text)),
 		created: meta?.created ?? now,
 		updated: now,
 		pinned: meta?.pinned ?? false,
@@ -162,6 +184,7 @@ function persist() {
 		count: messages.filter((m) => m.role === "user" || m.role === "assistant").length,
 		messages,
 		sessionId: session.session?.id ?? null,
+		...(isOngoing ? { ongoing: true, notes: ongoing.notes } : {}),
 	});
 	if (!thread) threads.prune(settings.keep, now);
 	thread = id;
@@ -188,10 +211,13 @@ function scheduleIdle(ms = 1500) {
 }
 
 async function ask(text: string, spoken = false) {
-	const answered = session.ask(text, { spoken });
+	const before = settings.ongoing ? ongoing.before() : undefined;
+	const answered = session.ask(text, { spoken, ...(before ? { before } : {}) });
 	persist();
 	await answered;
 	persist();
+	// Turned on while an answer was being written: the ongoing conversation comes on screen now.
+	if (settings.ongoing) enterOngoing();
 	scheduleIdle();
 	// The model just answered: it's loaded, so a keeper backing off can check again now.
 	if (!session.problem && keeper.state.state === "failed") keeper.retry();
@@ -266,9 +292,21 @@ async function refreshSpeechModels() {
 	ctx?.invalidate("floating");
 }
 
+/**
+ * Puts the ongoing conversation on screen: the saved one, else the chat on screen becomes it (or the
+ * next new one, when it isn't saved yet).
+ */
+function enterOngoing() {
+	const saved = threads.ongoing();
+	if (saved) {
+		if (saved.id !== thread) openThread(saved.id);
+	} else if (thread) threads.update(thread, { ongoing: true, title: ONGOING_TITLE });
+}
+
 function newChat() {
 	persist();
 	session.reset();
+	ongoing.reset();
 	thread = null;
 	collapsed = false;
 	turns = VISIBLE_TURNS;
@@ -282,6 +320,7 @@ function openThread(id: string): boolean {
 	if (!saved) return false;
 	persist();
 	session.restore(saved.messages, { sessionId: saved.sessionId, agent: saved.agent });
+	ongoing.reset(saved.notes ?? null);
 	thread = id;
 	collapsed = false;
 	turns = VISIBLE_TURNS;
@@ -294,6 +333,7 @@ function deleteThread(id: string) {
 	if (thread === id) {
 		if (session.busy) session.stop();
 		session.reset();
+		ongoing.reset();
 		thread = null;
 		void prepare();
 	}
@@ -365,7 +405,14 @@ async function use(id: ConnectionId) {
 	}
 	const edited = drafts.has(id);
 	commit(id);
-	if (settings.active !== id || isCustom(id) || edited) session.close();
+	if (settings.active !== id || isCustom(id) || edited) {
+		// The ongoing conversation goes on with the new agent, told it so far.
+		if (settings.ongoing) {
+			const old = session.session;
+			session.renew();
+			retire(old);
+		} else session.close();
+	}
 	save({ ...settings, active: id });
 	ctx?.toast(`Now using ${connection(settings, id)?.name}`, "success");
 	if (first) page = { view: "chat" };
@@ -467,10 +514,16 @@ export const definition: PluginDefinition = {
 			sweepUnusedSessions(join(data, "model-api"));
 			c.badge(null); // a failure badge from before a restart; keeping the model loaded sets it again
 			syncKeeper();
+			if (settings.ongoing) enterOngoing();
+			// After a break, the Direct agent's next session opens ahead of the question.
+			ticker = setInterval(() => {
+				if (settings.ongoing) void ongoing.tick().then((did) => (did === "break" ? prepare() : undefined));
+			}, 60_000);
 			void prepare();
 		}
 	},
 	stop() {
+		if (ticker) clearInterval(ticker);
 		keeper.stop();
 		talk.close();
 		session.close();
@@ -565,6 +618,8 @@ export const definition: PluginDefinition = {
 			talk.updated();
 			if (field === "tts") void refreshSpeechModels();
 		}
+		// One ongoing conversation: no other chats to start or open.
+		else if (settings.ongoing && (name === "new-chat" || name === "history" || name === "open-thread" || name.startsWith("thread:"))) return false;
 		else if (name === "new-chat") {
 			newChat();
 			page = { view: "chat" };
@@ -584,6 +639,12 @@ export const definition: PluginDefinition = {
 		else if (name === "clear-threads") {
 			threads.clear();
 			thread = null;
+			// The ongoing conversation is one of them: it starts again empty, and so do its notes.
+			if (settings.ongoing) {
+				if (session.busy) session.stop();
+				session.reset();
+				ongoing.reset();
+			}
 		} else if (name === "field" && (payload as { form?: string })?.form === "history") search = String((payload as { value?: unknown }).value ?? "");
 		else if (name === "field" && (payload as { form?: string })?.form === "conversations") {
 			const { field, value } = payload as { field: string; value: unknown };
@@ -591,7 +652,13 @@ export const definition: PluginDefinition = {
 				save({ ...settings, keep: value as Keep });
 				threads.prune(settings.keep);
 				if (thread && !threads.get(thread)) thread = null;
+				// The ongoing conversation's older messages fall off instead.
+				if (thread && threads.get(thread)?.ongoing && !session.busy) persist();
 			} else if (field === "recent") save({ ...settings, recent: value === true });
+			else if (field === "ongoing") {
+				save({ ...settings, ongoing: value === true });
+				if (settings.ongoing) enterOngoing();
+			}
 		} else if (name === "collapse") collapsed = true;
 		else if (name === "expand") collapsed = false;
 		else if (name === "earlier") turns += EARLIER_STEP;

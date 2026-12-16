@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Experimental: one ongoing conversation instead of separate chats. Turn on "One ongoing conversation" in the Assistant's settings (under Chats) and keep talking, typed or spoken, without deciding when to start a new chat: there's no New chat button, and the conversation comes back after a restart. After two hours of quiet, the next question starts the agent afresh from its notes on everything before and your last messages, shown as the date in the conversation, so a conversation that goes on for weeks stays as quick as a new chat, also on a local model. The Direct agent writes those notes on your model server while you're not waiting; other agents get more of your last messages instead. Messages older than "Keep chats" fall off the start. Your other chats are kept, and come back when you turn it off, with the ongoing conversation among them.
+- The Direct agent's summary of a long chat now treats an earlier summary as one, not as something you said.
 
 ## 0.15.0 — 2026-12-16
 - The Direct agent waits for your answer when it asks you something. A small model with thinking off would ask, for example, whether a task's subtasks should go too, then delete them in the same answer without waiting. Now a change that follows a question in the same answer isn't made: the question is the answer, and the change waits for what you say. Whether the text asks you something is judged by the decision model on your model server (d3-mini in oMLX), which tells a real question from an offer or a question it answers itself; without one, a question at the end of the text counts.

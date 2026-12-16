@@ -9,7 +9,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { APPROVAL_TOOLS } from "../src/chat";
 import { LAST_PLUGIN } from "../src/model-api/agent";
 import { ENV } from "../src/model-api/config";
-import { MAP_LEFT_OUT, mapsRead, transcript } from "../src/model-api/context";
+import { MAP_LEFT_OUT, mapsRead, NOTES_PROMPT, transcript } from "../src/model-api/context";
 import { fitMaps, listedPlugins, mapId, mapPlugin, MAPS_INTRO, mapsSection, MAX_MAPS, shownMaps, startingPlugin } from "../src/model-api/maps";
 import { CHANGING } from "../src/model-api/prompt";
 import { ModelApiServer } from "../src/model-api/server";
@@ -294,5 +294,45 @@ describe("a map stays through a long chat", () => {
 		await second.ask(id, "And bread");
 		expect(second.mapReads()).toEqual([]); // as it was
 		expect(second.requests()[0]!.system).toBe(first.requests()[0]!.system);
+	});
+});
+
+describe("notes for the session after this one (_toolbelt/notes)", () => {
+	/** The summarizer's requests: the ones without tools. */
+	const written = (d: ReturnType<typeof direct>) => d.fake.seen.filter((x) => x.path === "/v1/chat/completions" && !x.body.tools?.length);
+
+	test("written from the chat as it stands, with the notes prompt, and the chat isn't changed", async () => {
+		const d = direct({ model: { noTools: true, answer: "Offsite for 30 people at Lakeside Lodge." } });
+		await d.request("initialize", { protocolVersion: 1 });
+		const id = await d.chat();
+		expect(await d.request("_toolbelt/notes", { sessionId: id })).toEqual({ text: null });
+		expect(written(d)).toHaveLength(0);
+		await d.ask(id, "Plan the offsite for 30 people.");
+		const notes = await d.request("_toolbelt/notes", { sessionId: id });
+		expect(notes).toMatchObject({ text: "Offsite for 30 people at Lakeside Lodge." });
+		const request = written(d).at(-1)!.body;
+		expect(request.messages[0]).toMatchObject({ role: "system", content: NOTES_PROMPT });
+		expect(JSON.stringify(request.messages[1])).toContain("Person: Plan the offsite for 30 people.");
+		// The chat goes on as before: its next request still starts with the same conversation.
+		const before = d.requests().length;
+		await d.ask(id, "Book it.");
+		expect(d.requests().slice(before)[0]!.rest).toContain("Plan the offsite for 30 people.");
+		expect(d.requests().slice(before)[0]!.rest).not.toContain("Lakeside Lodge holds");
+		await expect(d.request("_toolbelt/notes", { sessionId: "00000000-0000-0000-0000-000000000000" })).rejects.toThrow("Unknown chat.");
+	});
+
+	test("after a summary they start from it, marked as a summary rather than as the person's words", async () => {
+		// A map big enough that the summary replaces the first exchange, which read it.
+		const big = fakeMap("ontrack", "OnTrack", "1a2b3c4d", `## Screen "tasks": Tasks\n${"Row actions: Complete; Start working; Stall…\n".repeat(700)}`);
+		const d = direct({ maps: { ontrack: big }, model: { tool: "read_map", tokens: 20_000, answer: "Added." } });
+		await d.request("initialize", { protocolVersion: 1 });
+		const id = await d.chat();
+		await d.ask(id, "Add milk to the shopping list");
+		await d.ask(id, "And bread");
+		expect(await d.request("_toolbelt/idle", { sessionId: id })).toMatchObject({ summarized: true });
+		await d.request("_toolbelt/notes", { sessionId: id });
+		const text = JSON.stringify(written(d).at(-1)!.body.messages[1]);
+		expect(text).toContain("Summary of the conversation before this:");
+		expect(text).not.toContain("Person: The conversation history before this point");
 	});
 });

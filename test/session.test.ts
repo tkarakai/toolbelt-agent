@@ -371,3 +371,120 @@ test("an idle summary marks the chat as summarizing while it runs, when the cont
 	expect(s.summarizing).toBe(false);
 	expect(s.usage).toEqual({ used: 0, size: 32_000, summarized: true });
 });
+
+test("renew keeps the conversation and opens a new session, told it first (the recap the plugin gives)", async () => {
+	const prompts: any[] = [];
+	const told: string[] = [];
+	const { s, agent } = session(async (a, id, prompt) => {
+		prompts.push(prompt);
+		a.update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Three tasks." } });
+	}, { recap: (earlier) => (told.push(earlier.transcript()), "NOTES AND LAST MESSAGES") });
+	await s.ask("What's overdue?");
+	expect(prompts[0].map((p: any) => p.text)).toEqual([PREAMBLE, `${SENT}\n\nWhat's overdue?`]);
+	s.renew();
+	expect(agent.closed).toBe(true);
+	expect(s.renewed).toBe(true);
+	expect(s.session).toBeNull();
+	await s.ask("And tomorrow?");
+	expect(s.renewed).toBe(false);
+	// A new session: the preamble again, the recap of everything but the question, then the question.
+	expect(prompts[1].map((p: any) => p.text)).toEqual([PREAMBLE, "NOTES AND LAST MESSAGES", `${SENT}\n\nAnd tomorrow?`]);
+	expect(told).toHaveLength(1);
+	expect(told[0]).toContain("Person");
+	expect(told[0]).not.toContain("And tomorrow?");
+	// The conversation is whole: no notice of its own (the plugin shows when the person came back).
+	expect(s.chat.messages.map((m) => m.text)).toEqual(["What's overdue?", "Three tasks.", "And tomorrow?", "Three tasks."]);
+	// The next question is a follow-up in that session.
+	await s.ask("Thanks");
+	expect(prompts[2].map((p: any) => p.text)).toEqual([`${SENT}\n\nThanks`]);
+	// An empty conversation has nothing to carry over.
+	s.reset();
+	s.renew();
+	expect(s.renewed).toBe(false);
+});
+
+test("a renewed Direct session is opened ahead of the question, and the question still carries the recap", async () => {
+	const prompts: any[] = [];
+	const { s, agent } = session(async (_a, _id, prompt) => void prompts.push(prompt), { resolve: MODEL_API, recap: () => "RECAP" });
+	await s.ask("What's overdue?");
+	s.renew();
+	await s.prepare();
+	expect(agent.sent.filter((m) => m.method === "session/new")).toHaveLength(2);
+	expect(s.status).toBe("idle");
+	await s.ask("And tomorrow?");
+	expect(agent.sent.filter((m) => m.method === "session/new")).toHaveLength(2);
+	expect(prompts[1].map((p: any) => p.text)).toEqual(["RECAP", `${SENT}\n\nAnd tomorrow?`]);
+});
+
+test("without a recap of its own, a renewed session is told the conversation so far", async () => {
+	const prompts: any[] = [];
+	const { s } = session(async (a, id, prompt) => {
+		prompts.push(prompt);
+		a.update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Three tasks." } });
+	});
+	await s.ask("What's overdue?");
+	s.renew();
+	await s.ask("And tomorrow?");
+	expect(prompts[1][1].text).toStartWith("This continues an earlier conversation with the person.");
+	expect(prompts[1][1].text).toContain("What's overdue?");
+});
+
+test("notes come from the Direct agent's `_toolbelt/notes`, reopening its saved session after a restart", async () => {
+	const { s, agent } = session(undefined, { resolve: MODEL_API, agentKey: () => "model-api" });
+	agent.loadable = [];
+	agent.notes = { text: "  The person plans an offsite for 30 people.  ", ms: 5 };
+	s.restore(saved, { sessionId: "old-1", agent: "model-api" });
+	expect(await s.notes(1000)).toBe("The person plans an offsite for 30 people.");
+	expect(agent.loadSession).toMatchObject({ sessionId: "old-1" });
+	expect(agent.sent.find((m) => m.method === "_toolbelt/notes").params).toEqual({ sessionId: "old-1" });
+	// The reopened session is the conversation's: the next question goes to it, without a recap.
+	const prompts: any[] = [];
+	(agent as unknown as { turn: Turn }).turn = async (_a, _id, prompt) => void prompts.push(prompt);
+	await s.ask("And tomorrow?");
+	expect(agent.newSession).toBeNull();
+	expect(prompts[0]).toEqual([{ type: "text", text: `${SENT}\n\nAnd tomorrow?` }]);
+});
+
+test("notes are null for other agents, a session nobody asked anything, a failure, or no answer in time", async () => {
+	const other = session();
+	await other.s.ask("What's overdue?");
+	other.agent.notes = { text: "notes" };
+	expect(await other.s.notes(1000)).toBeNull();
+	expect(other.agent.sent.some((m) => m.method === "_toolbelt/notes")).toBe(false);
+	// Claude Code's saved session isn't started just to learn that it writes none.
+	const saved2 = session(undefined, { agentKey: () => "claude" });
+	saved2.s.restore(saved, { sessionId: "old-1", agent: "claude" });
+	expect(await saved2.s.notes(1000)).toBeNull();
+	expect(saved2.spawned()).toBeNull();
+	// A Direct session that was only prepared has nothing to write notes on.
+	const prepared = session(undefined, { resolve: MODEL_API });
+	prepared.agent.notes = { text: "notes" };
+	await prepared.s.prepare();
+	expect(await prepared.s.notes(1000)).toBeNull();
+	// No answer in time, or none at all.
+	const slow = session(undefined, { resolve: MODEL_API });
+	await slow.s.ask("What's overdue?");
+	slow.agent.notes = new Promise(() => {});
+	expect(await slow.s.notes(20)).toBeNull();
+	const empty = session(undefined, { resolve: MODEL_API });
+	await empty.s.ask("What's overdue?");
+	empty.agent.notes = { text: null };
+	expect(await empty.s.notes(1000)).toBeNull();
+});
+
+test("what a question waits for first shows as catching up, and voice hears it", async () => {
+	const { s } = session();
+	const heard: unknown[] = [];
+	s.listen((u) => heard.push((u as any)._meta?.toolbelt?.compacting));
+	const during: boolean[] = [];
+	await s.ask("What's overdue?", {
+		before: async () => {
+			during.push(s.compacting, s.busy);
+			s.chat.noteBefore({ role: "system", text: "Tuesday, December 15 at 9:05 AM" });
+		},
+	});
+	expect(during).toEqual([true, true]);
+	expect(heard.slice(0, 2)).toEqual([true, false]);
+	expect(s.compacting).toBe(false);
+	expect(s.chat.messages.map((m) => m.text)).toEqual(["Tuesday, December 15 at 9:05 AM", "What's overdue?"]);
+});

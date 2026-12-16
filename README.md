@@ -48,6 +48,12 @@ pin them); open one to continue it, or pick a recent one under **Continue** in t
 item or press ⌘K to bring it back where it was; when it's in front, the same minimizes it. The
 item spins while the agent works and shows a dot when it answers while minimized.
 
+**Experimental: one ongoing conversation.** Turn on "One ongoing conversation" under Chats in the
+settings to keep talking in one conversation instead of starting new chats. After two hours of
+quiet, the agent picks up from its notes on what came before and your last messages (the
+conversation shows the date there), so it stays quick however long the conversation gets. The
+Direct agent writes those notes on your model server; other agents get more of your last messages.
+
 ### Talking to it
 
 With ToolBelt 0.13.0 or newer, the gear's **Voice** page turns on talking: a microphone shows

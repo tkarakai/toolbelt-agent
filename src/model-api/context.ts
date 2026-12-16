@@ -106,12 +106,20 @@ export function mapsRead(messages: readonly Message[]): { plugin: string; text: 
 /** What the summarizer reads in place of a plugin's map: the agent keeps maps itself. */
 export const MAP_LEFT_OUT = "(the plugin's map: the assistant keeps it whole, so leave it out)";
 
-/** The conversation as a plain transcript for the summarizer: tool results cut short (a plugin's map left out), thinking left out. */
+/** How pi-durable puts an earlier summary at the start of the context (its compaction entry's message). */
+const EARLIER_SUMMARY = /^The conversation history before this point was compacted into the following summary:\s*<summary>\s*([\s\S]*?)\s*<\/summary>\s*$/;
+
+/**
+ * The conversation as a plain transcript for the summarizer: tool results cut short (a plugin's map
+ * left out), thinking left out, and an earlier summary at its start marked as one, not as the person's words.
+ */
 export function transcript(messages: readonly Message[]): string {
 	const lines: string[] = [];
 	const text = (c: unknown) => (typeof c === "string" ? c : Array.isArray(c) ? (c as Block[]).filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n") : "");
 	for (const m of messages as AnyMessage[]) {
-		if (m.role === "user") lines.push(`Person: ${text(m.content)}`);
+		const earlier = m.role === "user" && lines.length === 0 ? EARLIER_SUMMARY.exec(text(m.content)) : null;
+		if (earlier) lines.push(`Summary of the conversation before this:\n${earlier[1]}`);
+		else if (m.role === "user") lines.push(`Person: ${text(m.content)}`);
 		else if (m.role === "assistant") {
 			const said = text(m.content);
 			if (said) lines.push(`Assistant: ${said}`);
@@ -129,3 +137,19 @@ export const SUMMARY_PROMPT = `You keep notes for an assistant inside ToolBelt, 
 - Changes made in ToolBelt, a line each: the plugin, the row by its full title (with its number when it shows one, "#12 Renew passport") and what changed. Then what was refused or failed, and why.
 - What the person is doing now, and anything left open.
 Name rows by their titles, never by an id alone: the assistant finds a row again by its title. Leave out screen contents that can be read again, greetings and the assistant's phrasing.`;
+
+/** A note's length cap, in tokens, like a summary's: notes go into every new session's first message. */
+export const NOTES_TOKENS = SUMMARY_TOKENS;
+
+/**
+ * What the agent writes its notes with (`_toolbelt/notes`): the plugin's one ongoing conversation
+ * (its experimental setting) starts a new session after a quiet spell, told only these notes and the
+ * last few messages. Unlike a summary, notes are read hours or days later, by a session that starts
+ * from them: what lasts comes first, and dates are written as dates.
+ */
+export const NOTES_PROMPT = `You keep notes for an assistant inside ToolBelt, a Mac app whose plugins show the person's tasks, software updates, processes and more. The person and the assistant have one conversation that goes on for days. When the person comes back after a break, the assistant sees only these notes and the last few messages, so write what it needs to carry on. The conversation below may start with earlier notes or a summary: keep what still matters from them and fold in what came after. Write at most 300 words of plain text, in this order:
+- The person: what they said about themselves, their work, people, places, plans and preferences, and how they like to be answered, with every name, number, date and amount exactly as given.
+- Facts and decisions they may ask about again.
+- Changes made in ToolBelt, a line each, the latest and most important first: the plugin, the row by its full title (with its number when it shows one, "#12 Renew passport") and what changed. Then what was refused or failed, and why.
+- Anything left open or promised, with when it was said.
+Write dates as dates ("on Monday, December 14"), never "today" or "yesterday": the notes are read days later. Name rows by their titles, never by an id alone. Leave out screen contents that can be read again, greetings and the assistant's phrasing, and drop what no longer matters to keep room for what does.`;

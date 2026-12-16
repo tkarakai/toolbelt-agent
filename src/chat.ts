@@ -77,6 +77,12 @@ export class Chat {
 		this.messages.push({ role: "system", text });
 	}
 
+	/** A notice just before the person's last question (where a new session starts), else at the end. */
+	noteBefore(m: Message) {
+		if (this.messages.at(-1)?.role === "user") this.messages.splice(this.messages.length - 1, 0, m);
+		else this.messages.push(m);
+	}
+
 	/** Applies one `session/update`. Returns whether anything visible changed. */
 	apply(update: SessionUpdate): boolean {
 		switch (update.sessionUpdate) {

@@ -105,10 +105,12 @@ export type Settings = {
 	keep: Keep;
 	/** Recent chats show in the ask bar under Continue. */
 	recent: boolean;
+	/** Experimental: one ongoing conversation instead of separate chats (see ongoing.ts). */
+	ongoing: boolean;
 	voice: VoiceSettings;
 };
 
-export const DEFAULTS: Settings = { active: null, custom: [], vars: {}, modelApi: MODEL_API_DEFAULTS, tested: {}, keep: "30", recent: true, voice: VOICE_DEFAULTS };
+export const DEFAULTS: Settings = { active: null, custom: [], vars: {}, modelApi: MODEL_API_DEFAULTS, tested: {}, keep: "30", recent: true, ongoing: false, voice: VOICE_DEFAULTS };
 const KEEP: Keep[] = ["off", "30", "90", "forever"];
 const BUILT_IN = AGENTS.map((a) => a.id) as string[];
 const TAKES_ENV = AGENTS.filter((a) => a.env).map((a) => a.id) as string[];
@@ -205,6 +207,7 @@ export function parseSettings(raw: Record<string, unknown>): Settings {
 		tested: {},
 		keep: KEEP.includes(raw.keep as Keep) ? (raw.keep as Keep) : DEFAULTS.keep,
 		recent: typeof raw.recent === "boolean" ? raw.recent : DEFAULTS.recent,
+		ongoing: raw.ongoing === true,
 		voice: parseVoice(raw.voice),
 	};
 	if (active && exists(settings, active)) settings.active = active;

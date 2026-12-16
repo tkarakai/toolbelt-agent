@@ -86,8 +86,8 @@ export const FORMS: Record<string, FormDeclaration> = {
 	...Object.fromEntries(GROUPS.map((g) => [`voice-tuning-${g.id}`, { effect: "write" as const }])),
 };
 
-/** The recent chats the ask bar offers under Continue. */
-const recentThreads = (s: Pick<ViewState, "settings" | "threads">) => (s.settings.recent ? s.threads.slice(0, RECENT) : []);
+/** The recent chats the ask bar offers under Continue: none in the one ongoing conversation. */
+const recentThreads = (s: Pick<ViewState, "settings" | "threads">) => (s.settings.recent && !s.settings.ongoing ? s.threads.slice(0, RECENT) : []);
 
 /** `guide`: what a failed Model API test was about (`server`, `tools`, `model`, `substituted`), which opens "Before you start". */
 export type TestResult = { state: "running"; use?: boolean } | { state: "ok"; text: string } | { state: "failed"; text: string; guide?: string };
@@ -204,7 +204,7 @@ export function floating(s: ViewState): Node {
 			...meterOf(s),
 			busy,
 			suggestions: s.messages.length ? [] : askSuggestions(s),
-			actions: [...(busy ? [ACTIONS.stop] : []), ...(s.messages.length ? [ACTIONS.expand] : []), ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.settings],
+			actions: [...(busy ? [ACTIONS.stop] : []), ...(s.messages.length ? [ACTIONS.expand] : []), ...(s.threads.length && !s.settings.ongoing ? [ACTIONS.history] : []), ACTIONS.settings],
 			children: [...(line ? [{ type: "text", text: line, tone: "muted" } as Node] : []), ...(s.problem ? [{ type: "text", text: s.problem.text, tone: "danger" } as Node] : []), ...keepWarning(s), composer],
 		};
 	}
@@ -215,10 +215,11 @@ export function floating(s: ViewState): Node {
 	return {
 		type: "floating",
 		mode: "panel",
-		subtitle: busy ? `${via} · ${s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : s.compacting ? "catching up on the conversation…" : "working…"}` : s.meter ? via : withUsage(via, s.usage),
+		subtitle: busy ? `${via} · ${s.compacting ? "catching up on the conversation…" : s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : "working…"}` : s.meter ? via : withUsage(via, s.usage),
 		...meterOf(s),
 		busy,
-		actions: busy ? [ACTIONS.stop, ACTIONS.settings] : [ACTIONS.newChat, ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.collapse, ACTIONS.settings],
+		// One ongoing conversation (experimental): no new chat, and no other chats to open.
+		actions: busy ? [ACTIONS.stop, ACTIONS.settings] : [...(s.settings.ongoing ? [] : [ACTIONS.newChat, ...(s.threads.length ? [ACTIONS.history] : [])]), ACTIONS.collapse, ACTIONS.settings],
 		children,
 	};
 }
@@ -298,7 +299,7 @@ const clock = (at: number) => new Date(at).toLocaleTimeString("en-US", { hour: "
 
 /** The ask bar's suggestions: recent chats to continue (when the person wants them), then questions to try. */
 export function askSuggestions(s: Pick<ViewState, "settings" | "threads">): Suggestion[] {
-	if (!s.settings.recent || !s.threads.length) return SUGGESTIONS;
+	if (!s.settings.recent || s.settings.ongoing || !s.threads.length) return SUGGESTIONS;
 	const recent: Suggestion[] = recentThreads(s).map((t) => ({ id: `thread:${t.id}`, label: t.title, icon: t.pinned ? "pin" : "message-square", group: "Continue", metaAt: t.updated }));
 	if (s.threads.length > RECENT) recent.push({ id: "history", label: `All ${s.threads.length} chats…`, icon: "rotate-ccw-clock", group: "Continue" });
 	return [...recent, ...SUGGESTIONS];
@@ -460,8 +461,9 @@ function agentsView(s: ViewState): Node {
 				id: "conversations",
 				title: "Chats",
 				fields: [
-					{ type: "select", id: "keep", label: "Keep chats", value: s.settings.keep, options: [{ value: "off", label: "Don't save chats" }, { value: "30", label: "For 30 days" }, { value: "90", label: "For 90 days" }, { value: "forever", label: "Until I delete them" }], description: "Since a chat was last used. Pinned chats stay until you delete them. Chats can include what the agent read from your screens, and stay on this Mac." },
-					{ type: "switch", id: "recent", label: "Recent chats in the ask bar", value: s.settings.recent, description: "Under Continue, when you press ⌘K. Turn off while you share your screen." },
+					{ type: "select", id: "keep", label: "Keep chats", value: s.settings.keep, options: [{ value: "off", label: "Don't save chats" }, { value: "30", label: "For 30 days" }, { value: "90", label: "For 90 days" }, { value: "forever", label: "Until I delete them" }], description: s.settings.ongoing ? "The conversation's messages from before then fall off its start. Chats can include what the agent read from your screens, and stay on this Mac." : "Since a chat was last used. Pinned chats stay until you delete them. Chats can include what the agent read from your screens, and stay on this Mac." },
+					...(s.settings.ongoing ? [] : [{ type: "switch", id: "recent", label: "Recent chats in the ask bar", value: s.settings.recent, description: "Under Continue, when you press ⌘K. Turn off while you share your screen." } as Field]),
+					{ type: "switch", id: "ongoing", label: "One ongoing conversation (experimental)", value: s.settings.ongoing, description: "Keep talking in one conversation instead of starting new chats. After two hours of quiet the agent picks up from its notes and your last messages, so it stays quick. Your other chats wait until you turn this off." },
 				],
 			},
 			{

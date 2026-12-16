@@ -1,10 +1,13 @@
 // Saved conversations, in the plugin's data folder: `threads/index.json` lists them (title, times,
 // pinned, agent, size) and `threads/<id>.json` holds each one's messages and the agent's session
 // id. Written atomically. How long they're kept is the person's choice (`Settings.keep`); pinned
-// ones are kept until deleted, and at most `MAX_THREADS` unpinned ones are kept.
+// ones are kept until deleted, and at most `MAX_THREADS` unpinned ones are kept. The one ongoing
+// conversation (`ongoing`, see ongoing.ts) is one of them, with the agent's notes on it; it isn't
+// pruned as a whole: its oldest messages fall off instead.
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Message } from "@toolbelt/sdk";
+import type { Notes } from "./ongoing";
 
 export const MAX_THREADS = 200;
 export const TITLE_LENGTH = 60;
@@ -22,8 +25,11 @@ export type ThreadMeta = {
 	/** The agent's name when the chat was saved. */
 	agentName: string;
 	count: number;
+	/** The one ongoing conversation (experimental `Settings.ongoing`). */
+	ongoing?: boolean;
 };
-export type Thread = ThreadMeta & { messages: Message[]; sessionId: string | null };
+/** `notes`: the agent's notes on the ongoing conversation, for its next session. */
+export type Thread = ThreadMeta & { messages: Message[]; sessionId: string | null; notes?: Notes | null };
 
 /** A chat's title: its first question on one line, shortened. */
 export function titleOf(text: string): string {
@@ -51,13 +57,19 @@ export class Threads {
 		return this.index.find((t) => t.id === id);
 	}
 
+	/** The ongoing conversation, if there is one (the most recent, should there be more). */
+	ongoing(): ThreadMeta | undefined {
+		return this.list().find((t) => t.ongoing);
+	}
+
 	load(id: string): Thread | null {
 		const meta = this.get(id);
 		if (!meta || !ID.test(id)) return null;
 		try {
-			const raw = JSON.parse(readFileSync(join(this.dir, `${id}.json`), "utf8")) as { messages?: unknown; sessionId?: unknown };
+			const raw = JSON.parse(readFileSync(join(this.dir, `${id}.json`), "utf8")) as { messages?: unknown; sessionId?: unknown; notes?: Partial<Notes> };
 			const messages = Array.isArray(raw.messages) ? (raw.messages as Message[]).filter((m) => m && typeof m.text === "string" && typeof m.role === "string") : [];
-			return { ...meta, messages, sessionId: typeof raw.sessionId === "string" ? raw.sessionId : null };
+			const notes = typeof raw.notes?.text === "string" && raw.notes.text.trim() && typeof raw.notes.at === "number" ? { text: raw.notes.text, at: raw.notes.at } : null;
+			return { ...meta, messages, sessionId: typeof raw.sessionId === "string" ? raw.sessionId : null, notes };
 		} catch {
 			return null;
 		}
@@ -66,15 +78,16 @@ export class Threads {
 	save(thread: Thread) {
 		if (!ID.test(thread.id)) throw new Error("Bad chat id");
 		mkdirSync(this.dir, { recursive: true });
-		write(join(this.dir, `${thread.id}.json`), { messages: thread.messages, sessionId: thread.sessionId });
-		const { messages, sessionId, ...meta } = thread;
+		write(join(this.dir, `${thread.id}.json`), { messages: thread.messages, sessionId: thread.sessionId, ...(thread.notes ? { notes: thread.notes } : {}) });
+		const { messages, sessionId, notes, ...meta } = thread;
 		void messages;
 		void sessionId;
+		void notes;
 		this.index = [...this.index.filter((t) => t.id !== thread.id), meta];
 		this.writeIndex();
 	}
 
-	update(id: string, change: Partial<Pick<ThreadMeta, "title" | "pinned">>) {
+	update(id: string, change: Partial<Pick<ThreadMeta, "title" | "pinned" | "ongoing">>) {
 		const meta = this.get(id);
 		if (!meta) return;
 		this.index = this.index.map((t) => (t.id === id ? { ...t, ...change } : t));
@@ -95,10 +108,10 @@ export class Threads {
 		this.index = [];
 	}
 
-	/** Removes chats older than the person keeps them, and the oldest beyond `MAX_THREADS`. */
+	/** Removes chats older than the person keeps them, and the oldest beyond `MAX_THREADS`; never the ongoing conversation. */
 	prune(keep: Keep, now = Date.now()): string[] {
 		const days = keep === "30" ? 30 : keep === "90" ? 90 : null;
-		const unpinned = this.list().filter((t) => !t.pinned);
+		const unpinned = this.list().filter((t) => !t.pinned && !t.ongoing);
 		const gone = unpinned.filter((t, i) => (days !== null && now - t.updated > days * DAY) || i >= MAX_THREADS).map((t) => t.id);
 		for (const id of gone) this.remove(id);
 		return gone;
@@ -114,7 +127,7 @@ export class Threads {
 			return raw.flatMap((t: Partial<ThreadMeta>) => {
 				if (typeof t?.id !== "string" || !ID.test(t.id) || seen.has(t.id) || typeof t.updated !== "number" || !existsSync(join(this.dir, `${t.id}.json`))) return [];
 				seen.add(t.id);
-				return [{ id: t.id, title: typeof t.title === "string" ? t.title : "Chat", created: typeof t.created === "number" ? t.created : t.updated, updated: t.updated, pinned: t.pinned === true, agent: typeof t.agent === "string" ? t.agent : null, agentName: typeof t.agentName === "string" ? t.agentName : "", count: typeof t.count === "number" ? t.count : 0 }];
+				return [{ id: t.id, title: typeof t.title === "string" ? t.title : "Chat", created: typeof t.created === "number" ? t.created : t.updated, updated: t.updated, pinned: t.pinned === true, agent: typeof t.agent === "string" ? t.agent : null, agentName: typeof t.agentName === "string" ? t.agentName : "", count: typeof t.count === "number" ? t.count : 0, ...(t.ongoing === true ? { ongoing: true } : {}) }];
 			});
 		} catch {
 			return [];

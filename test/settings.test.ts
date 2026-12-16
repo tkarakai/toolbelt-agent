@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULTS, linesFromVars, loadSettings, MODEL_API_DEFAULTS, parseSettings, saveSettings, secretPrefix, varsFromLines, VOICE_DEFAULTS, type Settings } from "../src/settings";
 
-const base = { vars: {}, modelApi: MODEL_API_DEFAULTS, tested: {}, keep: "30", recent: true, voice: VOICE_DEFAULTS };
+const base = { vars: {}, modelApi: MODEL_API_DEFAULTS, tested: {}, keep: "30", recent: true, ongoing: false, voice: VOICE_DEFAULTS };
 
 test("the first version's settings carry over", () => {
 	expect(parseSettings({ agent: "codex", customName: "", customCommand: "", customEnv: "" })).toEqual({ ...base, active: "codex", custom: [] } as Settings);
