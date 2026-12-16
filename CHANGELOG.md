@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.15.0 — 2026-12-16
 - The Direct agent waits for your answer when it asks you something. A small model with thinking off would ask, for example, whether a task's subtasks should go too, then delete them in the same answer without waiting. Now a change that follows a question in the same answer isn't made: the question is the answer, and the change waits for what you say. Whether the text asks you something is judged by the decision model on your model server (d3-mini in oMLX), which tells a real question from an offer or a question it answers itself; without one, a question at the end of the text counts.
 
 ## 0.14.0 — 2026-12-13
