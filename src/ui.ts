@@ -10,6 +10,7 @@ import { NOTIFY_AFTER, type KeepState } from "./keeper";
 import type { Problem, Status, Usage } from "./session";
 import { findCustom, IDLE_CLOSE, isCustom, LONG_WAITS, MODEL_API_KEY, secretPrefix, type ConnectionId, type ModelApiSettings, type Settings, type Var, type VoiceSettings } from "./settings";
 import { ENROLL_COMPOSER, ENROLL_SENTENCES, HEARD } from "./talk";
+import type { Notes } from "./ongoing";
 import type { ThreadMeta } from "./threads";
 import { defaultOf, format, GROUPS, PHRASE_KINDS, phraseDefaults, TUNING, type Tuning } from "./voice/tuning";
 import { GOOD_VOICES, voiceChoices } from "./voice/voices";
@@ -38,6 +39,7 @@ const EFFECTS: Record<string, ActionDeclaration> = {
 	stop: { effect: "external", describe: "Stops the agent's answer" },
 	"new-chat": { effect: "view" },
 	history: { effect: "view" },
+	notes: { effect: "view" },
 	chat: { effect: "view" },
 	"open-thread": { effect: "view" },
 	collapse: { effect: "view" },
@@ -77,6 +79,7 @@ export function actions(s: Pick<ViewState, "settings" | "threads">): Record<stri
 export const FORMS: Record<string, FormDeclaration> = {
 	history: { effect: "view" },
 	conversations: { effect: "write" },
+	notes: { effect: "write" },
 	agent: { effect: "view" },
 	"model-api": { effect: "view" },
 	"model-api-advanced": { effect: "view" },
@@ -86,8 +89,8 @@ export const FORMS: Record<string, FormDeclaration> = {
 	...Object.fromEntries(GROUPS.map((g) => [`voice-tuning-${g.id}`, { effect: "write" as const }])),
 };
 
-/** The recent chats the ask bar offers under Continue. */
-const recentThreads = (s: Pick<ViewState, "settings" | "threads">) => (s.settings.recent ? s.threads.slice(0, RECENT) : []);
+/** The recent chats the ask bar offers under Continue: none in the one ongoing conversation. */
+const recentThreads = (s: Pick<ViewState, "settings" | "threads">) => (s.settings.recent && !s.settings.ongoing ? s.threads.slice(0, RECENT) : []);
 
 /** `guide`: what a failed Model API test was about (`server`, `tools`, `model`, `substituted`), which opens "Before you start". */
 export type TestResult = { state: "running"; use?: boolean } | { state: "ok"; text: string } | { state: "failed"; text: string; guide?: string };
@@ -96,7 +99,7 @@ export type TestResult = { state: "running"; use?: boolean } | { state: "ok"; te
 export type ModelList = { state: "loading" } | { state: "ok"; list: { id: string; context?: number }[] } | { state: "failed"; text: string };
 
 /** What the window shows: the chat (or ask bar), saved chats, the list of agents, or one agent's setup. */
-export type Page = { view: "chat" } | { view: "history" } | { view: "agents" } | { view: "agent"; id: ConnectionId } | { view: "voice" } | { view: "voice-enroll" };
+export type Page = { view: "chat" } | { view: "history" } | { view: "notes" } | { view: "agents" } | { view: "agent"; id: ConnectionId } | { view: "voice" } | { view: "voice-enroll" };
 
 /** The Model API server's speech models and the chosen model's voices, for the voice settings. */
 export type SpeechModels = { state: "loading" } | { state: "ok"; stt: string[]; tts: string[]; voices: string[] } | { state: "failed"; text: string };
@@ -121,6 +124,10 @@ export type ViewState = {
 	messages: Message[];
 	/** The person's messages and the agent's answers left out before `messages` (Show earlier adds them). */
 	earlier?: number;
+	/** The ongoing conversation has older parts in its archive, not loaded yet ("Load previous parts…"). */
+	previous?: boolean;
+	/** The ongoing conversation's notes (the Notes page). */
+	notes?: Notes | null;
 	lastAnswer: string | null;
 	/** Built-in agent id → where its command was found, or null. */
 	found: Partial<Record<string, string | null>>;
@@ -166,6 +173,7 @@ const ACTIONS = {
 	expand: { id: "expand", label: "Show the chat", icon: "chevrons-up-down" },
 	stop: { id: "stop", label: "Stop", icon: "square" },
 	history: { id: "history", label: "Chats", icon: "rotate-ccw-clock" },
+	notes: { id: "notes", label: "Notes", icon: "notebook-pen" },
 	chat: { id: "chat", label: "Back to the chat", icon: "arrow-left" },
 } satisfies Record<string, Action>;
 
@@ -178,6 +186,7 @@ export function floating(s: ViewState): Node {
 	}
 	const active = s.settings.active ? connection(s.settings, s.settings.active) : undefined;
 	if (active && s.page.view === "history") return historyView(s);
+	if (active && s.page.view === "notes" && s.settings.ongoing) return notesView(s);
 	if (!active || s.page.view !== "chat") return agentsView(s);
 	// "Direct (oMLX)", "Claude Code": shown as "Assistant  via Direct (oMLX)" in the title bar.
 	const name = active.modelApi ? `${active.name} (${preset(active.modelApi.preset).name})` : active.name;
@@ -204,21 +213,23 @@ export function floating(s: ViewState): Node {
 			...meterOf(s),
 			busy,
 			suggestions: s.messages.length ? [] : askSuggestions(s),
-			actions: [...(busy ? [ACTIONS.stop] : []), ...(s.messages.length ? [ACTIONS.expand] : []), ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.settings],
+			actions: [...(busy ? [ACTIONS.stop] : []), ...(s.messages.length ? [ACTIONS.expand] : []), ...(s.settings.ongoing ? [ACTIONS.notes] : s.threads.length ? [ACTIONS.history] : []), ACTIONS.settings],
 			children: [...(line ? [{ type: "text", text: line, tone: "muted" } as Node] : []), ...(s.problem ? [{ type: "text", text: s.problem.text, tone: "danger" } as Node] : []), ...keepWarning(s), composer],
 		};
 	}
-	const more = s.earlier ? { more: { id: "earlier", label: `Show ${s.earlier > EARLIER_STEP ? `${EARLIER_STEP} of ${s.earlier}` : s.earlier} earlier message${s.earlier === 1 ? "" : "s"}` } } : {};
+	// The ongoing conversation loads its earlier parts (some from its archive) a step at a time.
+	const more = s.settings.ongoing && (s.earlier || s.previous) ? { more: { id: "earlier", label: "Load previous parts…" } } : s.earlier ? { more: { id: "earlier", label: `Show ${s.earlier > EARLIER_STEP ? `${EARLIER_STEP} of ${s.earlier}` : s.earlier} earlier message${s.earlier === 1 ? "" : "s"}` } } : {};
 	const children: Node[] = [{ type: "conversation", id: "chat", messages: s.steps ? s.messages : withoutSteps(s.messages), empty: "Ask about your tools.", ...more, ...(s.steps ? { working: busy } : {}) }];
 	if (s.problem) children.push(problemCard(s.problem));
 	children.push(...keepWarning(s), composer);
 	return {
 		type: "floating",
 		mode: "panel",
-		subtitle: busy ? `${via} · ${s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : s.compacting ? "catching up on the conversation…" : "working…"}` : s.meter ? via : withUsage(via, s.usage),
+		subtitle: busy ? `${via} · ${s.compacting ? "catching up on the conversation…" : s.status === "starting" ? "starting…" : s.waiting ? "waiting for your approval…" : "working…"}` : s.meter ? via : withUsage(via, s.usage),
 		...meterOf(s),
 		busy,
-		actions: busy ? [ACTIONS.stop, ACTIONS.settings] : [ACTIONS.newChat, ...(s.threads.length ? [ACTIONS.history] : []), ACTIONS.collapse, ACTIONS.settings],
+		// One ongoing conversation (experimental): no new chat and no other chats to open, but its notes.
+		actions: busy ? [ACTIONS.stop, ...(s.settings.ongoing ? [ACTIONS.notes] : []), ACTIONS.settings] : [...(s.settings.ongoing ? [ACTIONS.notes] : [ACTIONS.newChat, ...(s.threads.length ? [ACTIONS.history] : [])]), ACTIONS.collapse, ACTIONS.settings],
 		children,
 	};
 }
@@ -298,7 +309,7 @@ const clock = (at: number) => new Date(at).toLocaleTimeString("en-US", { hour: "
 
 /** The ask bar's suggestions: recent chats to continue (when the person wants them), then questions to try. */
 export function askSuggestions(s: Pick<ViewState, "settings" | "threads">): Suggestion[] {
-	if (!s.settings.recent || !s.threads.length) return SUGGESTIONS;
+	if (!s.settings.recent || s.settings.ongoing || !s.threads.length) return SUGGESTIONS;
 	const recent: Suggestion[] = recentThreads(s).map((t) => ({ id: `thread:${t.id}`, label: t.title, icon: t.pinned ? "pin" : "message-square", group: "Continue", metaAt: t.updated }));
 	if (s.threads.length > RECENT) recent.push({ id: "history", label: `All ${s.threads.length} chats…`, icon: "rotate-ccw-clock", group: "Continue" });
 	return [...recent, ...SUGGESTIONS];
@@ -363,6 +374,29 @@ function historyView(s: ViewState): Node {
 		children,
 	};
 }
+
+/**
+ * The ongoing conversation's notes, to read and change: what a new session after a break starts from,
+ * with the last messages. The person's version is kept, and the agent's next notes build on it. Saved
+ * when the field loses focus (or ⌘↵).
+ */
+function notesView(s: ViewState): Node {
+	const n = s.notes;
+	const direct = s.settings.active === "model-api";
+	const when = n?.edited ? `Edited by you ${relative(n.edited, s.now)}.` : n ? `Written by the agent${n.at ? `, covering the conversation up to ${dateTime(n.at)}` : ""}.` : direct ? "Direct writes them after ten minutes of quiet." : "Only Direct writes notes. Notes you write here are used with any agent.";
+	return {
+		type: "floating",
+		mode: "panel",
+		subtitle: "Notes",
+		actions: [ACTIONS.chat],
+		children: [
+			{ type: "text", tone: "muted", text: "What the agent picks up from after a break, with your last messages. Correct or remove anything: it goes by your version from now on." },
+			{ type: "form", id: "notes", fields: [{ type: "textarea", id: "text", label: "Notes", value: n?.text ?? "", placeholder: "No notes yet.", rows: 8, markdown: true, description: `${when} Saved when you click away or press ⌘↵.` }] },
+		],
+	};
+}
+
+const dateTime = (at: number) => new Date(at).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 function problemCard(p: Problem): Node {
 	const children: Node[] = [{ type: "text", text: p.text }];
@@ -460,8 +494,9 @@ function agentsView(s: ViewState): Node {
 				id: "conversations",
 				title: "Chats",
 				fields: [
-					{ type: "select", id: "keep", label: "Keep chats", value: s.settings.keep, options: [{ value: "off", label: "Don't save chats" }, { value: "30", label: "For 30 days" }, { value: "90", label: "For 90 days" }, { value: "forever", label: "Until I delete them" }], description: "Since a chat was last used. Pinned chats stay until you delete them. Chats can include what the agent read from your screens, and stay on this Mac." },
-					{ type: "switch", id: "recent", label: "Recent chats in the ask bar", value: s.settings.recent, description: "Under Continue, when you press ⌘K. Turn off while you share your screen." },
+					{ type: "select", id: "keep", label: "Keep chats", value: s.settings.keep, options: [{ value: "off", label: "Don't save chats" }, { value: "30", label: "For 30 days" }, { value: "90", label: "For 90 days" }, { value: "forever", label: "Until I delete them" }], description: s.settings.ongoing ? "Parts of the conversation older than this are deleted, oldest first; until then they stay behind Load previous parts. Chats can include what the agent read from your screens, and stay on this Mac." : "Since a chat was last used. Pinned chats stay until you delete them. Chats can include what the agent read from your screens, and stay on this Mac." },
+					...(s.settings.ongoing ? [] : [{ type: "switch", id: "recent", label: "Recent chats in the ask bar", value: s.settings.recent, description: "Under Continue, when you press ⌘K. Turn off while you share your screen." } as Field]),
+					{ type: "switch", id: "ongoing", label: "One ongoing conversation (experimental)", value: s.settings.ongoing, description: "Keep talking in one conversation instead of starting new chats. After two hours of quiet the agent picks up from its notes (Notes, in the title bar) and your last messages, so it stays quick. Earlier parts load when you ask. Your other chats wait until you turn this off." },
 				],
 			},
 			{

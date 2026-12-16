@@ -3,7 +3,7 @@
 // probe mode (no agent is started, nothing is looked up) over a temporary data folder with a saved
 // custom agent and four saved chats.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fakeHost } from "@toolbelt/sdk/testing";
@@ -74,10 +74,11 @@ describe("declarations", () => {
 		for (const id of ["ask", "suggest:attention", "stop", "test", "use", "refresh-models", "keep-retry"]) expect(effect(id)).toBe("external");
 		for (const id of ["rename", "pin", "unpin", "save"]) expect(effect(id)).toBe("write");
 		for (const id of ["delete-thread", "clear-threads", "delete"]) expect(effect(id)).toBe("destructive");
-		for (const id of ["new-chat", "history", "settings", "open-agent", "open-thread", "discard", "thread:chatone1"]) expect(effect(id)).toBe("view");
+		for (const id of ["new-chat", "history", "notes", "settings", "open-agent", "open-thread", "discard", "earlier", "thread:chatone1"]) expect(effect(id)).toBe("view");
 		expect(host.declarations.forms).toEqual({
 			history: { effect: "view" },
 			conversations: { effect: "write" },
+			notes: { effect: "write" },
 			agent: { effect: "view" },
 			"model-api": { effect: "view" },
 			"model-api-advanced": { effect: "view" },
@@ -140,6 +141,44 @@ describe("every page renders with declared ids, and events answer", () => {
 		// On the agents list, Discard has no agent to discard.
 		expect(await host.event("floating", "discard")).toMatchObject({ handled: false });
 		expect(await host.event("floating", "done")).toMatchObject({ handled: true });
+		clean();
+	});
+
+	test("one ongoing conversation: a saved chat on screen becomes it, and other chats can't be started or opened", async () => {
+		// An older part of it, in its archive.
+		const at = Date.now() - 86_400_000;
+		writeFileSync(join(root, "threads", "chatthree3.parts.jsonl"), `${JSON.stringify({ end: at + 1, messages: [{ role: "user", text: "Archived question", at }, { role: "assistant", text: "Archived answer", at: at + 1 }] })}\n`);
+		expect(await host.event("floating", "thread:chatthree3")).toMatchObject({ handled: true });
+		expect(await host.event("floating", "field", { form: "conversations", field: "ongoing", value: true })).toMatchObject({ handled: true });
+		expect(new Threads(root).ongoing()).toMatchObject({ id: "chatthree3", title: "Ongoing conversation" });
+		expect(await host.event("floating", "done")).toMatchObject({ handled: true });
+		expect(tree()).toMatchObject({ mode: "panel" });
+		expect(tree().actions.map((a: { id: string }) => a.id)).toEqual(["notes", "collapse", "settings"]);
+		// Its earlier parts load on request, from the archive.
+		const conversation = () => tree().children.find((c: { type: string }) => c.type === "conversation");
+		expect(conversation().more).toEqual({ id: "earlier", label: "Load previous parts…" });
+		expect(JSON.stringify(conversation().messages)).not.toContain("Archived question");
+		expect(await host.event("floating", "earlier")).toMatchObject({ handled: true });
+		expect(conversation().messages.map((m: { text: string }) => m.text).slice(0, 3)).toEqual(["Archived question", "Archived answer", "Question 3"]);
+		expect(conversation().more).toBeUndefined();
+		// Its notes, read and edited.
+		expect(await host.event("floating", "notes")).toMatchObject({ handled: true });
+		expect(tree()).toMatchObject({ subtitle: "Notes" });
+		expect(await host.event("floating", "field", { form: "notes", field: "text", value: "Offsite for 30 people." })).toMatchObject({ handled: true });
+		expect(JSON.parse(readFileSync(join(root, "threads", "chatthree3.json"), "utf8")).notes).toMatchObject({ text: "Offsite for 30 people.", at: 0, edited: expect.any(Number) });
+		expect(await host.event("floating", "field", { form: "notes", field: "other", value: "x" })).toMatchObject({ handled: false });
+		expect(await host.event("floating", "chat")).toMatchObject({ handled: true });
+		for (const name of ["new-chat", "history", "thread:chatone1"]) expect(await host.event("floating", name)).toMatchObject({ handled: false });
+		expect(await host.event("floating", "open-thread", { rowId: "chatone1" })).toMatchObject({ handled: false });
+		expect(await host.event("floating", "collapse")).toMatchObject({ handled: true });
+		expect(tree().suggestions.some((s: { id: string }) => s.id.startsWith("thread:"))).toBe(false);
+		expect(await host.event("floating", "expand")).toMatchObject({ handled: true });
+		// Turned off, the chats are back, the ongoing conversation among them.
+		expect(await host.event("floating", "field", { form: "conversations", field: "ongoing", value: false })).toMatchObject({ handled: true });
+		expect(await host.event("floating", "history")).toMatchObject({ handled: true });
+		expect(JSON.stringify(tree())).toContain("Ongoing conversation");
+		expect(await host.event("floating", "notes")).toMatchObject({ handled: false });
+		expect(await host.event("floating", "chat")).toMatchObject({ handled: true });
 		clean();
 	});
 

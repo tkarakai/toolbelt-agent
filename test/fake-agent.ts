@@ -15,6 +15,8 @@ export class FakeAgent {
 	setMode: any[] = [];
 	/** What `_toolbelt/probe` answers (the Model API agent's Test), when set. */
 	probe: unknown = null;
+	/** What `_toolbelt/notes` answers (the Direct agent's notes on a conversation), when set; a promise to answer later. */
+	notes: unknown = null;
 	private onLine: (line: string) => void = () => {};
 	private onClose: (reason: string) => void = () => {};
 	private next = 1000;
@@ -73,6 +75,8 @@ export class FakeAgent {
 			reply({ sessionId: "s1", ...(this.modes ? { modes: this.modes } : {}) });
 		} else if (m.method === "_toolbelt/probe" && this.probe) {
 			reply(this.probe);
+		} else if (m.method === "_toolbelt/notes" && this.notes) {
+			reply(await this.notes);
 		} else if (m.method === "session/set_mode") {
 			this.setMode.push(m.params);
 			reply({});

@@ -8,6 +8,7 @@ import type { Resolved } from "./agents";
 import type { Message } from "@toolbelt/sdk";
 import { APPROVAL_TOOLS, Chat, toolName } from "./chat";
 import { IDLE_SUMMARY_SHARE } from "./model-api/context";
+import { carryOver } from "./ongoing";
 
 export type Status = "idle" | "starting" | "working";
 export type Problem = { text: string; install?: string; settings?: boolean };
@@ -73,6 +74,12 @@ export type SessionOptions = {
 	 * ToolBelt says it (`ctx.inView`); null when it shows none or ToolBelt doesn't say.
 	 */
 	inView?: () => string | null;
+	/**
+	 * What a new session in a conversation that already has messages is told first: the agent can't
+	 * reopen the chat's own session, or the conversation started a new one (`renew`). By default the
+	 * conversation so far (`carryOver` without notes); the ongoing conversation adds the agent's notes.
+	 */
+	recap?: (earlier: Chat) => string | null;
 };
 
 /** Agents told which plugin is in view (`_meta.toolbelt.plugin` of `session/new` and `session/prompt`): the Direct agent keeps that plugin's map in its system prompt. */
@@ -80,6 +87,13 @@ export const IN_VIEW_AGENTS: ReadonlySet<string> = new Set(["model-api"]);
 
 /** The agent whose session is opened ahead of the first question (see `AgentSession.prepare`). */
 export const PREPARED_AGENT = "model-api";
+
+/**
+ * The agent that writes notes on a conversation for the session after it (`_toolbelt/notes`, see
+ * `AgentSession.notes`): the Direct agent. Other agents' sessions are carried over with more of the
+ * last messages instead.
+ */
+export const NOTES_AGENT = "model-api";
 
 export class AgentSession {
 	chat = new Chat();
@@ -107,6 +121,13 @@ export class AgentSession {
 	private preparing: Promise<void> | null = null;
 	/** Counts closes, so a prepare that something else overtook (a new chat, a saved one) gives up. */
 	private epoch = 0;
+	/**
+	 * The conversation goes on in a new session (`renew`): its first question carries the recap. Kept
+	 * through `close`, so a session opened ahead of the question (`prepare`) still gets it.
+	 */
+	private renewing = false;
+	/** Said before the next question in this session (`tell`), unless it opens a new one with a recap. */
+	private aside: string | null = null;
 
 	/** The Model API agent is summarizing the chat and the answer waits for it (`_meta.toolbelt.compacting`). */
 	compacting = false;
@@ -138,24 +159,36 @@ export class AgentSession {
 		return this.status !== "idle";
 	}
 
-	/** Asks a question; the answer streams into the chat. `spoken`: it was said out loud (voice). */
-	async ask(text: string, o: { spoken?: boolean } = {}) {
+	/**
+	 * Asks a question; the answer streams into the chat. `spoken`: it was said out loud (voice).
+	 * `before`: what has to happen first, once the question shows (the ongoing conversation's break):
+	 * shown, and told to voice, as catching up on the conversation.
+	 */
+	async ask(text: string, o: { spoken?: boolean; before?: () => Promise<void> } = {}) {
 		if (this.busy || !text.trim()) return;
 		this.problem = null;
 		this.chat.user(text.trim(), o.spoken);
 		this.status = "starting";
 		this.o.changed();
 		try {
+			if (o.before) await this.catchingUp(o.before);
 			await this.preparing;
 			const { client, sessionId } = await this.connect();
+			if (this.renewing) {
+				this.renewing = false;
+				// Everything but the question just asked, which follows the recap.
+				this.recap = this.recapOf(new Chat(this.chat.messages.slice(0, -1)));
+			}
 			this.status = "working";
 			this.o.changed();
 			const intro = this.told || !introFor(this.agentId) ? [] : [{ type: "text", text: introFor(this.agentId) }];
 			if (this.recap) intro.push({ type: "text", text: this.recap });
+			else if (this.aside) intro.push({ type: "text", text: this.aside });
 			// Every message says when it was sent: a chat can be picked up again days later.
 			const prompt = [...intro, { type: "text", text: `${sentAt(this.o.now?.() ?? new Date())}\n\n${o.spoken ? `${SPOKEN}\n\n` : ""}${text.trim()}` }];
 			this.told = true;
 			this.recap = null;
+			this.aside = null;
 			this.unused = false;
 			const { stopReason } = await client.prompt(sessionId, prompt, this.inViewMeta(this.agentId));
 			this.chat.settle();
@@ -169,6 +202,92 @@ export class AgentSession {
 			this.status = "idle";
 			this.o.changed();
 		}
+	}
+
+	/** Runs `work` as the agent catching up on the conversation (`_meta.toolbelt.compacting`, as the Direct agent says a summary). */
+	private async catchingUp(work: () => Promise<void>) {
+		const say = (on: boolean) => {
+			this.compacting = on;
+			const update = { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "" }, _meta: { toolbelt: { compacting: on } } } as SessionUpdate;
+			for (const listen of this.listeners) listen(update);
+			this.o.changed();
+		};
+		say(true);
+		try {
+			await work();
+		} finally {
+			say(false);
+		}
+	}
+
+	/** The recap a new session in this conversation starts with (`SessionOptions.recap`). */
+	private recapOf(earlier: Chat): string | null {
+		if (!earlier.messages.some((m) => m.role === "user")) return null;
+		return this.o.recap ? this.o.recap(earlier) : carryOver(null, earlier);
+	}
+
+	/**
+	 * Something the agent is told with the next question in this session, before it (the person edited
+	 * the ongoing conversation's notes). Not sent when that question opens a new session with a recap,
+	 * which says it anyway; the latest one wins.
+	 */
+	tell(text: string) {
+		this.aside = text;
+	}
+
+	/**
+	 * Asks the agent for its notes on the conversation (`_toolbelt/notes`): a running summary for the
+	 * session after this one, built on the notes as they are (`current`, which the person may have
+	 * edited). Only the notes agent (`NOTES_AGENT`) writes them; its saved session is reopened when it
+	 * isn't open (after a restart). Null when it can't (another agent, a session not asked anything, a
+	 * failure) or takes longer than `ms`. Changes nothing in the chat. Not while an answer is written;
+	 * a question's `before` may call it (the ongoing conversation's break).
+	 */
+	async notes(ms: number, current: { text: string; edited?: number } | null = null): Promise<string | null> {
+		if (this.status === "working") return null;
+		try {
+			if (!this.client || this.client.closed || !this.sessionId) {
+				const resume = this.resume;
+				if (!resume?.sessionId || this.preparing) return null;
+				const opened = await this.open(resume, NOTES_AGENT);
+				if (!opened?.resumed) {
+					if (opened) this.close();
+					return null;
+				}
+				this.resume = null;
+				this.told = true;
+			}
+			const client = this.client;
+			if (this.agentId !== NOTES_AGENT || this.unused || !client || !this.sessionId) return null;
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const r = await Promise.race([
+				client.ext<{ text?: unknown }>("_toolbelt/notes", { sessionId: this.sessionId, ...(current ? { notes: current.text, edited: current.edited !== undefined } : {}) }),
+				new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), ms))),
+			]).finally(() => clearTimeout(timer));
+			if (!r) this.o.log?.(`notes: no answer within ${Math.round(ms / 1000)} s`);
+			return typeof r?.text === "string" && r.text.trim() ? r.text.trim() : null;
+		} catch (e) {
+			this.o.log?.(`notes: ${(e as Error).message}`);
+			return null;
+		}
+	}
+
+	/**
+	 * Goes on in a new agent session, keeping the conversation: the agent's session closes and the next
+	 * question opens a new one, told the conversation so far first (`SessionOptions.recap`). The
+	 * ongoing conversation does this after a quiet spell and when the agent in use changes.
+	 */
+	renew() {
+		this.close();
+		this.resume = null;
+		this.session = null;
+		this.renewing = this.chat.messages.some((m) => m.role === "user");
+		this.o.changed();
+	}
+
+	/** The next question opens a new session that's told the conversation so far (`renew`). */
+	get renewed(): boolean {
+		return this.renewing;
 	}
 
 	/** Starts the agent and its session without asking anything: what Test does, and Use before it switches. */
@@ -197,7 +316,7 @@ export class AgentSession {
 	 */
 	prepare(): Promise<void> {
 		if (this.preparing) return this.preparing;
-		if (this.busy || this.client || this.resume || this.chat.messages.length) return Promise.resolve();
+		if (this.busy || this.client || this.resume || (this.chat.messages.length && !this.renewing)) return Promise.resolve();
 		const problem = this.problem;
 		const epoch = this.epoch + 1; // open() closes first
 		this.preparing = this.open(undefined, PREPARED_AGENT)
@@ -217,7 +336,7 @@ export class AgentSession {
 	/** Closes a prepared session nobody asked anything yet: the setup changed, so the next question starts afresh. */
 	async unprepare() {
 		await this.preparing;
-		if (this.unused && !this.busy && !this.chat.messages.length) this.close();
+		if (this.unused && !this.busy && (!this.chat.messages.length || this.renewing)) this.close();
 	}
 
 	/**
@@ -254,6 +373,8 @@ export class AgentSession {
 		this.chat = new Chat();
 		this.problem = null;
 		this.resume = null;
+		this.renewing = false;
+		this.aside = null;
 		this.session = null;
 		this.o.changed();
 	}
@@ -264,6 +385,8 @@ export class AgentSession {
 		this.chat = new Chat(messages);
 		this.problem = null;
 		this.resume = saved;
+		this.renewing = false;
+		this.aside = null;
 		this.session = saved.sessionId ? { id: saved.sessionId, agent: saved.agent } : null;
 		this.o.changed();
 	}
@@ -291,9 +414,9 @@ export class AgentSession {
 			if (resumed) this.told = true;
 			else if (this.chat.messages.some((m) => m.role === "user")) {
 				// Everything but the question just asked, which follows the recap.
-				const earlier = new Chat(this.chat.messages.slice(0, -1)).transcript();
-				if (earlier) {
-					this.recap = `This continues an earlier conversation with the person. You can't see it, so here it is (oldest first):\n\n${earlier}`;
+				const recap = this.recapOf(new Chat(this.chat.messages.slice(0, -1)));
+				if (recap) {
+					this.recap = recap;
 					this.chat.messages.splice(this.chat.messages.length - 1, 0, { role: "system", text: `Continued in a new session: ${this.agentName ?? "the agent"} sees a summary of the earlier conversation.` });
 					this.o.changed();
 				}

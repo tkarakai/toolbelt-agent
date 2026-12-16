@@ -1,6 +1,6 @@
 // The agent side of the Agent Client Protocol (ACP v1) for the Model API agent: JSON-RPC 2.0, one
 // message per line. It answers initialize, session/new, session/load, session/prompt and
-// session/cancel, and asks the client for nothing: its only tools are ToolBelt's.
+// session/cancel (and ToolBelt's extension methods `_toolbelt/probe`, `_toolbelt/idle` and `_toolbelt/notes`), and asks the client for nothing: its only tools are ToolBelt's.
 // https://agentclientprotocol.com
 import { ENV, readConfig, type Config } from "./config";
 import { ModelApiAgent, type Update } from "./agent";
@@ -76,6 +76,9 @@ export class ModelApiServer {
 			// The person isn't waiting: summarize a long chat now and warm the cache (an ACP extension method).
 			case "_toolbelt/idle":
 				return this.ensure().idle(String(params.sessionId));
+			// Notes on the chat for the session after it, in one ongoing conversation (an ACP extension method).
+			case "_toolbelt/notes":
+				return this.ensure().notes(String(params.sessionId), typeof params.notes === "string" ? { text: params.notes, edited: params.edited === true } : undefined);
 			case "session/prompt": {
 				const text = ((params.prompt ?? []) as { type: string; text?: string }[])
 					.filter((b) => b.type === "text")

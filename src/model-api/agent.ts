@@ -8,7 +8,7 @@ import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/n
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fitContext, isLocal, substitution, type Config } from "./config";
-import { IDLE_SUMMARY_SHARE, mapsRead, pruneStaleReads, reserveTokens, stable, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
+import { currentNotes, IDLE_SUMMARY_SHARE, mapsRead, NOTES_PROMPT, NOTES_TOKENS, pruneStaleReads, reserveTokens, stable, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
 import { ALREADY_READ, CHANGING, NO_STEPS_LEFT, outOfSteps, ranOut, ROLE, toolsForModel } from "./prompt";
 import { ASKED_FIRST, AskJudge, writtenBefore } from "./ask";
 import { fitMaps, MAP_WAIT_MS, mapId, MAPS_SHARE, mapsSection, shownMaps, startingPlugin, type PluginMap } from "./maps";
@@ -86,6 +86,9 @@ type Chat = {
 
 /** What an idle check did: summarized the chat (how long it took), and warmed the server's cache after. */
 export type IdleResult = { summarized: boolean; ms?: number; warmed?: boolean; tokens: number };
+
+/** The agent's notes on a chat (`_toolbelt/notes`): null when nothing was asked in it or they couldn't be written. */
+export type NotesResult = { text: string | null; ms?: number };
 
 /** Added to a failed call's message when the model makes the same call again. */
 export const REPEATED = "You made this exact call before and it failed with the message above, so it wasn't sent again. Change what the message says is wrong (names and values exactly as the message, the plugin's map or read_screen gives them), or tell the person what's in the way.";
@@ -276,6 +279,28 @@ export class ModelApiAgent {
 	}
 
 	/**
+	 * Notes on the chat for the session after it (`_toolbelt/notes`): the plugin's one ongoing
+	 * conversation starts a new session after a quiet spell, told only these notes and its last few
+	 * messages. Written like a summary (`summarize`, by the summary model when one is set) from the
+	 * model's context as it stands: an earlier summary or the notes the session started with, then
+	 * what followed. Doesn't change the chat. An idle summary in progress is waited for, since placing
+	 * it changes the context. `current`: the notes as they are (the person may have edited them), which
+	 * the new ones build on (`currentNotes`).
+	 */
+	async notes(id: string, current?: { text: string; edited: boolean }): Promise<NotesResult> {
+		const chat = this.chats.get(id);
+		if (!chat) throw new Error("Unknown chat.");
+		await chat.idling?.catch(() => {});
+		const view = await chat.root.context(context);
+		const messages = view.messages as import("@earendil-works/pi-ai").Message[];
+		if (!messages.some((m) => m.role === "user")) return { text: null };
+		const started = Date.now();
+		const after = current?.text.trim() ? currentNotes(current.text, current.edited) : undefined;
+		const text = await this.summarize(messages, undefined, { prompt: NOTES_PROMPT, tokens: NOTES_TOKENS, what: "notes", ...(after ? { after } : {}) }).catch(() => undefined);
+		return { text: text ?? null, ms: Date.now() - started };
+	}
+
+	/**
 	 * One request that asks for a single token over the chat's context as it now stands, from a
 	 * throwaway fork (it starts with exactly that context; its own message is left out of the request,
 	 * see `warmUp`): the server caches the prompt, so the next question, which extends it, doesn't
@@ -299,7 +324,7 @@ export class ModelApiAgent {
 	 * The chat's summary, written from its leaner transcript (superseded screen reads left out) and
 	 * kept short, by the summary model when one is set. Undefined lets pi-durable write its own.
 	 */
-	private async summarize(messages: readonly import("@earendil-works/pi-ai").Message[], signal?: AbortSignal): Promise<string | undefined> {
+	private async summarize(messages: readonly import("@earendil-works/pi-ai").Message[], signal?: AbortSignal, o: { prompt: string; tokens: number; what: string; after?: string } = { prompt: SUMMARY_PROMPT, tokens: SUMMARY_TOKENS, what: "summary" }): Promise<string | undefined> {
 		const c = this.config;
 		const target = { ...c, model: c.summaryModel || c.model };
 		const models = createModels();
@@ -309,15 +334,15 @@ export class ModelApiAgent {
 		const started = Date.now();
 		const answer = await models.completeSimple(
 			model,
-			{ systemPrompt: SUMMARY_PROMPT, messages: [{ role: "user", content: transcript(pruneStaleReads(messages)), timestamp: started }] },
-			{ maxTokens: SUMMARY_TOKENS, ...(signal ? { signal } : {}), ...(c.thinking === "off" ? {} : { reasoning: "low" }) } as never,
+			{ systemPrompt: o.prompt, messages: [{ role: "user", content: o.after ? `${transcript(pruneStaleReads(messages))}\n\n${o.after}` : transcript(pruneStaleReads(messages)), timestamp: started }] },
+			{ maxTokens: o.tokens, ...(signal ? { signal } : {}), ...(c.thinking === "off" ? {} : { reasoning: "low" }) } as never,
 		);
 		const text = ((answer.content ?? []) as Content[]).filter((x) => x.type === "text").map((x) => x.text ?? "").join("").trim();
 		if (answer.stopReason === "error" || answer.stopReason === "aborted" || !text) {
-			this.o.log?.(`couldn't write the summary with ${target.model}: ${(answer as { errorMessage?: string }).errorMessage ?? "no text"}`);
+			this.o.log?.(`couldn't write the ${o.what} with ${target.model}: ${(answer as { errorMessage?: string }).errorMessage ?? "no text"}`);
 			return undefined;
 		}
-		this.o.log?.(`wrote a summary with ${target.model} in ${((Date.now() - started) / 1000).toFixed(1)} s`);
+		this.o.log?.(`wrote the ${o.what} with ${target.model} in ${((Date.now() - started) / 1000).toFixed(1)} s`);
 		return text;
 	}
 
