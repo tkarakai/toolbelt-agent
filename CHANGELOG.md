@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.19.0 — 2026-12-17
 - A spoken answer's first sentence is more often said in one go. The voice used to start on an answer's first clause as soon as it arrived ("I can read and act on your ToolBelt screens:"), then carry on with the rest as if starting a new sentence, with a break and its pitch starting over. Now it waits up to 0.4 seconds for the rest of that sentence and says it whole; only when the sentence takes longer does it start with the first clause, as before. In past conversations this keeps more than half of those first sentences whole, and the voice starts at most 0.4 seconds later.
 
 ## 0.18.0 — 2026-12-17
