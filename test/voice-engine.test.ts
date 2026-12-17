@@ -116,6 +116,21 @@ describe("the voice engine", () => {
 		h.engine.close();
 	});
 
+	test("while the voice has plenty to say, a sentence is spoken whole, not clause by clause", async () => {
+		const written = "You've got three open tasks: a new one in the Inbox about a failing plugin, the batch bug in To do, and the search task in Watching. That's all.";
+		const h = harness({
+			said: ["What's open?"],
+			speakSeconds: 5, // each phrase plays for 5 s: the voice is never about to run dry
+			stream: async function* () {
+				for (const piece of written.split(/(?<= )/)) yield { kind: "text", text: piece } as AnswerEvent;
+			},
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await settle();
+		expect(h.spoken).toEqual(["You've got three open tasks:", "a new one in the Inbox about a failing plugin, the batch bug in To do, and the search task in Watching.", "That's all."]);
+		h.engine.close();
+	});
+
 	test("fillers and lone words get no answer", async () => {
 		const h = harness({ said: ["Mm-hmm."] });
 		await h.feed(concat(loud(0.6), quiet(2)));
