@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.17.0 — 2026-12-17
 - Spoken answers sound like speech, not like text read out. An answer such as "Your list is fine — No. 1 is settled" used to pause long at the dash and say "no one"; now the voice says "Your list is fine, number 1 is settled". Agents are asked to answer a spoken question in words as it should be heard: numbers as they're said ("number 2", "task 79", "20 percent", "9 AM"), no symbols, dashes, Markdown, abbreviations, URLs or IDs. Whatever still comes through written is said in words before the voice model gets it: item numbers, dashes and ellipses, brackets, lists and other Markdown, money, percentages, "1.2×", times, short month and day names ("Dec 13"), "e.g." and "vs.", ToolBelt's ↻ and arrows; URLs become their site, and long IDs and emoji are left out. The chat keeps showing the answer as written. With a voice in another language only the dashes, brackets, Markdown, URLs and emoji are changed.
 
 ## 0.16.0 — 2026-12-17
