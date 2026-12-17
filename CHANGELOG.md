@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.18.0 — 2026-12-17
 - A spoken answer's long sentence sounds like one sentence. The voice used to speak a sentence in pieces, breaking it at each comma and colon, and each piece started over like a new sentence: the voice's pitch jumped back up and it paused, often right where a capitalized word such as Inbox or Watching followed, and VibeVoice sometimes added words of its own after a piece. Now the voice gets whole sentences; it breaks one at a comma only to start talking sooner, and when it would otherwise fall silent waiting for the rest. Agents are also asked to give each item its own short sentence in a spoken answer, rather than one long sentence of items joined by commas.
 
 ## 0.17.0 — 2026-12-17
