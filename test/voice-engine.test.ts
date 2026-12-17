@@ -4,12 +4,13 @@ import { describe, expect, test } from "bun:test";
 import { ACKS, BYE, CATCHING_UP, HERE, LISTENING, QUEUED, STILL, VoiceEngine, WAITING, WELCOME, type AnswerEvent, type EngineConfig, type EngineOut } from "../src/voice/engine";
 import type { Intent, IntentResult } from "../src/voice/intent";
 import { DECISIONS, type DecisionLabel, type Moment } from "../src/voice/controller";
+import { speakable } from "../src/voice/speakable";
 
 const RATE = 16000;
 const loud = (s: number) => new Float32Array(Math.round(s * RATE)).fill(0.5);
 const quiet = (s: number) => new Float32Array(Math.round(s * RATE));
 
-function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; stream?: (text: string, signal: AbortSignal) => AsyncIterable<AnswerEvent>; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void>; transcripts?: string[]; speakSeconds?: number; embed?: (audio: Float32Array) => Float32Array; intent?: (text: string) => [Intent, number]; controller?: (m: Moment) => [DecisionLabel, number] | null }) {
+function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; stream?: (text: string, signal: AbortSignal) => AsyncIterable<AnswerEvent>; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void>; transcripts?: string[]; speakSeconds?: number; speakable?: (text: string) => string; embed?: (audio: Float32Array) => Float32Array; intent?: (text: string) => [Intent, number]; controller?: (m: Moment) => [DecisionLabel, number] | null }) {
 	const spoken: string[] = [];
 	const out: EngineOut[] = [];
 	const asked: { text: string; continues: boolean }[] = [];
@@ -24,6 +25,7 @@ function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; 
 				spoken.push(text);
 				if (!signal.aborted) onAudio(new Float32Array(Math.round((o.speakSeconds ?? 0.1) * 24000)).fill(0.1), 24000);
 			},
+			...(o.speakable ? { speakable: o.speakable } : {}),
 		},
 		answer: async function* (text, { signal, continues }) {
 			asked.push({ text, continues });
@@ -103,11 +105,14 @@ describe("the voice engine", () => {
 		const h = harness({
 			said: ["How's my list?"],
 			stream: async function* () {
-				for (const piece of written.split(/(?<=[ .])/)) yield { kind: "text", text: piece } as AnswerEvent;
+				for (const piece of written.split(/(?<=[ .])/)) {
+					yield { kind: "text", text: piece } as AnswerEvent;
+					if (piece === "— ") await Bun.sleep(500); // the rest of the first sentence comes too late to wait for
+				}
 			},
 		});
 		await h.feed(concat(loud(1), quiet(0.5)));
-		await settle();
+		await Bun.sleep(600);
 		expect(h.spoken.join(" ")).toBe("Your list is fine, number 1 is settled, and a fresh number 2 is in your Inbox.");
 		expect(h.spoken.some((p) => /^\d/.test(p))).toBe(false); // "No." never ends a phrase before its number
 		h.engine.played("t1.1", "played"); // the rest is still playing when it's cut
@@ -122,12 +127,84 @@ describe("the voice engine", () => {
 			said: ["What's open?"],
 			speakSeconds: 5, // each phrase plays for 5 s: the voice is never about to run dry
 			stream: async function* () {
+				for (const piece of written.split(/(?<= )/)) {
+					yield { kind: "text", text: piece } as AnswerEvent;
+					if (piece === "tasks: ") await Bun.sleep(500); // too long to wait for the first sentence
+				}
+			},
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await Bun.sleep(600);
+		expect(h.spoken).toEqual(["You've got three open tasks:", "a new one in the Inbox about a failing plugin, the batch bug in To do, and the search task in Watching.", "That's all."]);
+		h.engine.close();
+	});
+
+	test("the first sentence is spoken whole when it ends soon after its first clause", async () => {
+		const written = "You've got three open tasks: a new one in the Inbox, the batch bug in To do, and the search task in Watching. That's all.";
+		const h = harness({
+			said: ["What's open?"],
+			stream: async function* () {
+				for (const piece of written.split(/(?<= )/)) {
+					yield { kind: "text", text: piece } as AnswerEvent;
+					await Bun.sleep(10); // the sentence ends about 0.2 s after its colon
+				}
+			},
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await Bun.sleep(400);
+		expect(h.spoken).toEqual(["You've got three open tasks: a new one in the Inbox, the batch bug in To do, and the search task in Watching.", "That's all."]);
+		h.engine.close();
+	});
+
+	test("waiting for the first sentence delays the voice by 0.4 s at most", async () => {
+		let clauseAt = 0;
+		const h = harness({
+			said: ["What's open?"],
+			stream: async function* () {
+				clauseAt = performance.now();
+				yield { kind: "text", text: "You have a few tasks, " } as AnswerEvent;
+				yield { kind: "text", text: "let me think about " } as AnswerEvent;
+				await Bun.sleep(900);
+				yield { kind: "text", text: "that. Three tasks." } as AnswerEvent;
+			},
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		while (!h.spoken.length && performance.now() - clauseAt < 900) await Bun.sleep(5);
+		const waited = performance.now() - clauseAt;
+		expect(h.spoken).toEqual(["You have a few tasks,"]); // the sentence took too long: its first clause
+		expect(waited).toBeGreaterThanOrEqual(395);
+		expect(waited).toBeLessThan(550); // on time, not at the next 100 ms tick or later
+		await Bun.sleep(700);
+		expect(h.spoken).toEqual(["You have a few tasks,", "let me think about that.", "Three tasks."]);
+		h.engine.close();
+	});
+
+	test("a short reply with no sentence end is spoken whole when the answer ends", async () => {
+		const h = harness({
+			said: ["Add milk."],
+			stream: async function* () {
+				yield { kind: "text", text: "Done, " } as AnswerEvent;
+				yield { kind: "text", text: "milk is on your list" } as AnswerEvent;
+			},
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await settle();
+		expect(h.spoken).toEqual(["Done, milk is on your list"]);
+		h.engine.close();
+	});
+
+	test("with a voice in another language, the first sentence waits the same and only its dashes change", async () => {
+		const written = "Három nyitott feladatod van — az egyik a bevásárlólista, a másik az adó. Ennyi.";
+		const h = harness({
+			said: ["Mi van nyitva?"],
+			speakable: (t) => speakable(t, { english: false }),
+			stream: async function* () {
 				for (const piece of written.split(/(?<= )/)) yield { kind: "text", text: piece } as AnswerEvent;
 			},
 		});
 		await h.feed(concat(loud(1), quiet(0.5)));
 		await settle();
-		expect(h.spoken).toEqual(["You've got three open tasks:", "a new one in the Inbox about a failing plugin, the batch bug in To do, and the search task in Watching.", "That's all."]);
+		expect(h.spoken).toEqual(["Három nyitott feladatod van, az egyik a bevásárlólista, a másik az adó.", "Ennyi."]);
 		h.engine.close();
 	});
 

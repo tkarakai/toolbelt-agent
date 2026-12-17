@@ -636,7 +636,11 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     restarts and it may pause; VibeVoice sometimes adds words after a trailing comma), so a phrase
     is a whole sentence where it can be: it ends at a comma, colon or semicolon only in a hurry,
     for the first phrase (the voice starts sooner) and when the audio already made would run out
-    within `HURRY_MS` (1 s; checked as text arrives and every 100 ms), at the last clause then. A
+    within `HURRY_MS` (1 s; checked as text arrives and every 100 ms), at the last clause then. The
+    first phrase waits up to `FIRST_SENTENCE_WAIT_MS` (0.4 s) for its sentence to end before it
+    breaks at its first clause, counted from when that clause could have been said (a timer says it
+    then), so the voice starts at most 0.4 s later than breaking at once; in the voice log 49 of
+    84 first sentences that broke there ended within that. A
     sentence past 400 characters ends at its last clause. Agents write far faster than the voice
     speaks (logged: a median 185 characters a second against 12–15), so this rarely leaves the
     voice waiting. Each phrase goes

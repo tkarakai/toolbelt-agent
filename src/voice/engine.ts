@@ -268,6 +268,14 @@ const OUT_RATE = 24000;
  * and the device's buffer about 0.1 s more. Phrases cut short sound like new sentences.
  */
 const HURRY_MS = 1000;
+/**
+ * The answer's first phrase waits up to this for its sentence to end, rather than starting at its
+ * first comma or colon: a first clause said on its own sounds like a sentence of its own (a break,
+ * the pitch starting over). Counted from when that clause could have been said, so the voice starts
+ * at most this much later. In the voice log, the rest of such a first sentence came within 0.4 s
+ * for 49 of the 84 answers that broke there.
+ */
+const FIRST_SENTENCE_WAIT_MS = 400;
 
 /** What it says when the agent starts working before it has said anything. */
 export const ACKS = ["One sec.", "Give me a sec.", "Let me check.", "On it.", "Just a moment.", "Hang on.", "Let me look.", "One moment.", "Sure, one sec.", "Let me see.", "Bear with me.", "Okay, checking.", "Coming right up.", "Let me find out."];
@@ -971,7 +979,24 @@ export class VoiceEngine {
 				if (started && !abort.signal.aborted) this.d.out({ type: "play", clip, pcm: new Int16Array(0), rate: OUT_RATE, last: true, ...(local ? { local } : {}) });
 			}
 		})();
-		const splitter = new PhraseSplitter();
+		const splitter = new PhraseSplitter({ firstWaitMs: FIRST_SENTENCE_WAIT_MS, now: () => performance.now() });
+		/** Says what the voice needs now: up to the last clause (the first one, once it's waited for its sentence). */
+		const hurried = () => {
+			if (answered || abort.signal.aborted) return;
+			for (let p = hurry() ? splitter.next(true) : null; p; p = hurry() ? splitter.next(true) : null) say(p);
+		};
+		let held: ReturnType<typeof setTimeout> | undefined;
+		/** A first clause waiting for its sentence is said as soon as its wait is over, not at the next tick. */
+		const holdFor = () => {
+			const until = splitter.heldUntil;
+			// Past its wait but the voice has enough to say (its own "One sec." playing): the tick says it.
+			if (until === null || held || until <= performance.now()) return;
+			held = setTimeout(() => {
+				held = undefined;
+				hurried();
+				holdFor();
+			}, Math.max(0, until - performance.now()));
+		};
 		const step = (m: Omit<Extract<EngineOut, { type: "step" }>, "type" | "turn">) => this.d.out({ type: "step", turn: id, ...m });
 		const say = (phrase: string, local?: PhraseKind) => {
 			const text = local ? phrase : (this.d.speech.speakable ?? speakable)(phrase);
@@ -990,7 +1015,8 @@ export class VoiceEngine {
 		let tools = 0;
 		const still = setInterval(() => {
 			// The voice is about to fall silent mid-sentence: say what's there up to its last clause.
-			if (!answered && !abort.signal.aborted && hurry()) for (let p = splitter.next(true); p; p = hurry() ? splitter.next(true) : null) say(p);
+			hurried();
+			holdFor();
 			if (answered || abort.signal.aborted || this.waiting || queue.length || this.outstanding.size) return;
 			// The longest the person has heard nothing while it works (an approval wait aside).
 			const quiet = Math.round(performance.now() - lastProgress);
@@ -1018,6 +1044,7 @@ export class VoiceEngine {
 					answer += e.text;
 					splitter.add(e.text);
 					for (let p = splitter.next(hurry()); p; p = splitter.next(hurry())) say(p);
+					holdFor();
 				} else if (e.kind === "tool") {
 					live.acting = true;
 					summary.tools = (summary.tools ?? 0) + 1;
@@ -1066,6 +1093,7 @@ export class VoiceEngine {
 		} finally {
 			answered = true;
 			clearInterval(still);
+			clearTimeout(held);
 			this.waiting = false;
 			this.catchingUp = false;
 			(wake as (() => void) | null)?.();
