@@ -44,6 +44,75 @@ test("in a hurry after the first phrase, it says everything up to the last claus
 	expect(s.next(true)).toBe("a new one in the Inbox about a failing plugin's real error, the batch bug in To do where a step can't follow an earlier step's move,");
 });
 
+describe("the first phrase waits a while for its sentence", () => {
+	const waiting = () => {
+		const clock = { t: 0 };
+		return { clock, s: new PhraseSplitter({ firstWaitMs: 400, now: () => clock.t }) };
+	};
+
+	test("a sentence that ends within the wait is one phrase", () => {
+		const { clock, s } = waiting();
+		const out: string[] = [];
+		for (const tok of LONG.split(/(?<= )/)) {
+			out.push(...s.push(tok, true));
+			clock.t += 5; // about 200 characters a second
+		}
+		out.push(...s.flush());
+		expect(out).toEqual([LONG.slice(0, LONG.indexOf(" Want")), "Want details?"]);
+	});
+
+	test("one that doesn't breaks at its first clause once the wait is over, counted from when that clause came", () => {
+		const { clock, s } = waiting();
+		clock.t = 1000;
+		expect(s.push("You've got three open ToolBelt tasks", true)).toEqual([]);
+		expect(s.heldUntil).toBeNull(); // no clause yet: nothing is held
+		clock.t = 1300;
+		expect(s.push(": a new one ", true)).toEqual([]);
+		expect(s.heldUntil).toBe(1700);
+		clock.t = 1699;
+		expect(s.next(true)).toBeNull();
+		clock.t = 1700;
+		expect(s.next(true)).toBe("You've got three open ToolBelt tasks:");
+		expect(s.heldUntil).toBeNull();
+	});
+
+	test("the wait counts from when the voice needed something to say", () => {
+		const { clock, s } = waiting();
+		s.add("You've got three open ToolBelt tasks: a new one ");
+		clock.t = 2000;
+		expect(s.next(false)).toBeNull(); // the voice has enough to say (its own "One sec.")
+		expect(s.heldUntil).toBeNull();
+		clock.t = 3000;
+		expect(s.next(true)).toBeNull();
+		clock.t = 3400;
+		expect(s.next(true)).toBe("You've got three open ToolBelt tasks:");
+	});
+
+	test("a short reply is said whole: at its end, or at the end of the stream", () => {
+		const { s } = waiting();
+		expect(s.push("Done. ", true)).toEqual(["Done."]);
+		const t = waiting().s;
+		expect(t.push("Sure, milk is on your list", true)).toEqual([]);
+		expect(t.flush()).toEqual(["Sure, milk is on your list"]);
+	});
+
+	test("after the first phrase, the hurried last-clause break is unchanged", () => {
+		const { clock, s } = waiting();
+		s.add(LONG.slice(0, 175));
+		expect(s.next(true)).toBeNull();
+		clock.t = 400;
+		expect(s.next(true)).toBe("You've got three open ToolBelt tasks:");
+		expect(s.next(false)).toBeNull();
+		expect(s.next(true)).toBe("a new one in the Inbox about a failing plugin's real error, the batch bug in To do where a step can't follow an earlier step's move,");
+	});
+
+	test("without a wait it breaks at the first clause at once, as before", () => {
+		const s = new PhraseSplitter();
+		s.add(LONG.slice(0, 60));
+		expect(s.next(true)).toBe("You've got three open ToolBelt tasks:");
+	});
+});
+
 test("a sentence longer than maxChars breaks at its last clause, else a space", () => {
 	const s = new PhraseSplitter({ firstMinChars: 1, minChars: 1, maxChars: 60 });
 	expect(s.push("Hi. One thing, then another thing, and then a third thing that goes on and on ", false)).toEqual(["Hi.", "One thing, then another thing,"]);

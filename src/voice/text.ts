@@ -94,14 +94,25 @@ export function missingTerms(terms: string[], text: string): string[] {
  * breaks at a comma, colon or semicolon only in a hurry (`next(true)`): for the first phrase, so
  * the voice starts sooner, and when the voice would otherwise fall silent. A sentence longer than
  * `maxChars` breaks at its last clause.
+ *
+ * `firstWaitMs`: the first phrase waits this long (by `now`) for its sentence to end, counted from
+ * when its first clause could have been said; only then does it break at that clause. So the voice
+ * starts at most this much later than it would by breaking at once. `heldUntil` says when.
  */
 export class PhraseSplitter {
 	private buffer = "";
 	private emitted = 0;
+	/** When the first phrase's first clause could first have been said (in a hurry), by `now`. */
+	private clauseSince: number | null = null;
 
 	constructor(
-		private readonly opts: { firstMinChars?: number; minChars?: number; maxChars?: number } = {},
+		private readonly opts: { firstMinChars?: number; minChars?: number; maxChars?: number; firstWaitMs?: number; now?: () => number } = {},
 	) {}
+
+	/** When a first clause held back for its sentence may be said (by `now`), or null if none is. */
+	get heldUntil(): number | null {
+		return this.clauseSince === null || this.emitted ? null : this.clauseSince + (this.opts.firstWaitMs ?? 0);
+	}
 
 	/** Adds streamed text; returns the phrases that are complete (`hurry`: see `next`). */
 	push(delta: string, hurry = true): string[] {
@@ -160,7 +171,13 @@ export class PhraseSplitter {
 		const clauses: number[] = [];
 		const clause = /[,;:—]\s+/g;
 		while ((m = clause.exec(b)) && m.index < max) if (m.index + 1 >= min) clauses.push(m.index + 1);
-		if (hurry && clauses.length) return first ? clauses[0]! : clauses.at(-1)!;
+		if (hurry && clauses.length) {
+			if (!first) return clauses.at(-1)!;
+			// The first clause: once its sentence has had `firstWaitMs` to end.
+			const now = this.opts.now?.() ?? 0;
+			this.clauseSince ??= now;
+			if (now - this.clauseSince >= (this.opts.firstWaitMs ?? 0)) return clauses[0]!;
+		}
 		if (b.length > max) {
 			if (clauses.length) return clauses.at(-1)!;
 			const space = b.lastIndexOf(" ", max);
