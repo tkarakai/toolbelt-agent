@@ -631,7 +631,15 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     call or an approval wait) it's queued and asked when the turn ends ("Got it, I'll do that
     next.", `QUEUED`); "stop" stops either way. Picking up again before the reply could be heard,
     and before the agent acts, joins both parts. Answers are split into phrases
-    (`PhraseSplitter`; "No." before a number never ends one) and spoken as they stream, each
+    (`PhraseSplitter`; "No." before a number never ends one) and spoken as they stream. Each phrase
+    is its own text-to-speech request, and the voice model starts it as a new sentence (its pitch
+    restarts and it may pause; VibeVoice sometimes adds words after a trailing comma), so a phrase
+    is a whole sentence where it can be: it ends at a comma, colon or semicolon only in a hurry,
+    for the first phrase (the voice starts sooner) and when the audio already made would run out
+    within `HURRY_MS` (1 s; checked as text arrives and every 100 ms), at the last clause then. A
+    sentence past 400 characters ends at its last clause. Agents write far faster than the voice
+    speaks (logged: a median 185 characters a second against 12–15), so this rarely leaves the
+    voice waiting. Each phrase goes
     through `speakable` first (`Speech.speakable`, bound by `talk.ts` to the voice's language):
     the voice model gets it in words, while `cut` and the chat keep what was written. The voice's own phrases (`local`; never part of
     what `cut` reports): a short acknowledgement when the work will take a while and nothing was said
@@ -678,8 +686,9 @@ microphone and the speaker on each screen; the plugin owns the conversation.
 - **The controller** (`src/talk.ts`) starts an engine per voice session (the models load on the
   first one), feeds it the session's audio, plays its clips with `ctx.voice`, and answers a turn by
   asking it in the chat (`AgentSession.ask(text, { spoken: true })`, which adds `SPOKEN`, asking for
-  a short answer written as it's heard: no Markdown, symbols or dashes, numbers as they're said,
-  no abbreviations, URLs or IDs) while listening to the session's updates (`AgentSession.listen`): message
+  a short answer written as it's heard: short sentences, each item in a sentence of its own (a
+  list joined with commas is one long sentence to listen to), no Markdown, symbols or dashes,
+  numbers as they're said, no abbreviations, URLs or IDs) while listening to the session's updates (`AgentSession.listen`): message
   chunks, tool calls and approval waits (`Chat.waiting`, shown as `waiting`; `show_screen` counts
   as an approval tool, since it asks when there's no grant). A barge-in stops the agent (`session/cancel`) and marks the answer with what was
   heard (`Chat.cut`); a joined turn takes back the question it continues (`Chat.retract`). Spoken

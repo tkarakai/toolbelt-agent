@@ -20,6 +20,35 @@ test("phrases start early and break at sentences and clauses", () => {
 	expect(out.join(" ")).toBe("Sure. You have three overdue tasks, and the oldest one is the tax filing from last Monday. Want the list?");
 });
 
+const LONG = "You've got three open ToolBelt tasks: a new one in the Inbox about a failing plugin's real error, the batch bug in To do where a step can't follow an earlier step's move, and the find tasks by meaning task in Watching, waiting on the OnTrack release. Want details?";
+
+test("a sentence stays whole unless the voice is in a hurry; the first phrase still starts at its first clause", () => {
+	const s = new PhraseSplitter();
+	const out: string[] = [];
+	for (const tok of LONG.split(/(?<= )/)) out.push(...s.push(tok, false));
+	out.push(...s.flush());
+	expect(out).toEqual([
+		"You've got three open ToolBelt tasks: a new one in the Inbox about a failing plugin's real error, the batch bug in To do where a step can't follow an earlier step's move, and the find tasks by meaning task in Watching, waiting on the OnTrack release.",
+		"Want details?",
+	]);
+	const h = new PhraseSplitter();
+	h.add(LONG.slice(0, 60));
+	expect(h.next(true)).toBe("You've got three open ToolBelt tasks:"); // nothing to say yet: the first clause
+});
+
+test("in a hurry after the first phrase, it says everything up to the last clause", () => {
+	const s = new PhraseSplitter();
+	s.add(LONG.slice(0, 175));
+	expect(s.next(true)).toBe("You've got three open ToolBelt tasks:");
+	expect(s.next(false)).toBeNull();
+	expect(s.next(true)).toBe("a new one in the Inbox about a failing plugin's real error, the batch bug in To do where a step can't follow an earlier step's move,");
+});
+
+test("a sentence longer than maxChars breaks at its last clause, else a space", () => {
+	const s = new PhraseSplitter({ firstMinChars: 1, minChars: 1, maxChars: 60 });
+	expect(s.push("Hi. One thing, then another thing, and then a third thing that goes on and on ", false)).toEqual(["Hi.", "One thing, then another thing,"]);
+});
+
 test("decimals and abbreviations don't end a phrase", () => {
 	const s = new PhraseSplitter({ firstMinChars: 1 });
 	const out = [...s.push("Version 3.5 is out, e.g. for Bun users. "), ...s.flush()];

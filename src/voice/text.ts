@@ -88,9 +88,12 @@ export function missingTerms(terms: string[], text: string): string[] {
 }
 
 /**
- * Splits streamed text into phrases for text-to-speech as early as is natural: at sentence
- * ends, and at a comma, colon or semicolon once a phrase is long enough to sound whole.
- * The first phrase may be short, so the voice starts sooner.
+ * Splits streamed text into phrases for text-to-speech. A phrase is a whole sentence where it can
+ * be: each phrase is spoken as a request of its own, and a voice model starts each one as a new
+ * sentence (its pitch restarts, VibeVoice pauses and may add words after a trailing comma). It
+ * breaks at a comma, colon or semicolon only in a hurry (`next(true)`): for the first phrase, so
+ * the voice starts sooner, and when the voice would otherwise fall silent. A sentence longer than
+ * `maxChars` breaks at its last clause.
  */
 export class PhraseSplitter {
 	private buffer = "";
@@ -100,21 +103,34 @@ export class PhraseSplitter {
 		private readonly opts: { firstMinChars?: number; minChars?: number; maxChars?: number } = {},
 	) {}
 
-	/** Adds streamed text; returns the phrases that are complete. */
-	push(delta: string): string[] {
-		this.buffer += delta;
+	/** Adds streamed text; returns the phrases that are complete (`hurry`: see `next`). */
+	push(delta: string, hurry = true): string[] {
+		this.add(delta);
 		const out: string[] = [];
+		for (let p = this.next(hurry); p; p = this.next(hurry)) out.push(p);
+		return out;
+	}
+
+	/** Adds streamed text. */
+	add(delta: string) {
+		this.buffer += delta;
+	}
+
+	/**
+	 * The next complete phrase, or null. `hurry`: the voice needs something to say, so a clause will
+	 * do: the first one long enough for the first phrase (to start soon), the last one after that.
+	 */
+	next(hurry: boolean): string | null {
 		for (;;) {
-			const cut = this.findCut();
-			if (cut < 0) break;
+			const cut = this.findCut(hurry);
+			if (cut < 0) return null;
 			const phrase = this.buffer.slice(0, cut).trim();
 			this.buffer = this.buffer.slice(cut);
 			if (phrase) {
-				out.push(phrase);
 				this.emitted++;
+				return phrase;
 			}
 		}
-		return out;
 	}
 
 	/** The rest, at the end of the stream. */
@@ -124,9 +140,10 @@ export class PhraseSplitter {
 		return rest ? [rest] : [];
 	}
 
-	private findCut(): number {
-		const min = this.emitted === 0 ? (this.opts.firstMinChars ?? 12) : (this.opts.minChars ?? 40);
-		const max = this.opts.maxChars ?? 220;
+	private findCut(hurry: boolean): number {
+		const first = this.emitted === 0;
+		const min = first ? (this.opts.firstMinChars ?? 12) : (this.opts.minChars ?? 40);
+		const max = this.opts.maxChars ?? 400;
 		const b = this.buffer;
 		// Sentence end followed by whitespace (not "e.g." or "3.5").
 		const sentence = /([.!?…]+["')\]]?)\s+/g;
@@ -139,12 +156,13 @@ export class PhraseSplitter {
 			if (/\bN[oO]s?\.$/.test(b.slice(Math.max(0, m.index - 3), end)) && /^(\d|$)/.test(b.slice(m.index + m[0].length))) continue;
 			if (end >= Math.min(min, 4)) return end;
 		}
-		// Clause break once long enough.
+		// Clause breaks long enough to say, before `max`.
+		const clauses: number[] = [];
 		const clause = /[,;:—]\s+/g;
-		while ((m = clause.exec(b))) {
-			if (m.index + 1 >= min) return m.index + 1;
-		}
+		while ((m = clause.exec(b)) && m.index < max) if (m.index + 1 >= min) clauses.push(m.index + 1);
+		if (hurry && clauses.length) return first ? clauses[0]! : clauses.at(-1)!;
 		if (b.length > max) {
+			if (clauses.length) return clauses.at(-1)!;
 			const space = b.lastIndexOf(" ", max);
 			return space > 0 ? space : max;
 		}

@@ -262,6 +262,12 @@ const RATE = 16000;
 // a person talking over a loud echo up to 0.57: the 0.6 bar takes only clear echoes, so the person
 // is never dropped for it.
 const OUT_RATE = 24000;
+/**
+ * An answer's next phrase may end at a comma (rather than wait for its sentence's end) once the
+ * audio already made would run out within this: the next phrase's first audio takes 0.05–0.2 s,
+ * and the device's buffer about 0.1 s more. Phrases cut short sound like new sentences.
+ */
+const HURRY_MS = 1000;
 
 /** What it says when the agent starts working before it has said anything. */
 export const ACKS = ["One sec.", "Give me a sec.", "Let me check.", "On it.", "Just a moment.", "Hang on.", "Let me look.", "One moment.", "Sure, one sec.", "Let me see.", "Bear with me.", "Okay, checking.", "Coming right up.", "Let me find out."];
@@ -911,6 +917,11 @@ export class VoiceEngine {
 		let lastProgress = performance.now();
 		let stills = 0;
 		let toldWaiting = -Infinity;
+		/** When the audio made so far will have played (assuming it plays on without a break), and a phrase is with the voice model with no audio back yet. */
+		let audioEnd = 0;
+		let synthesizing = false;
+		/** The voice would fall silent soon: nothing waits to be spoken and what's playing is nearly over. */
+		const hurry = () => !queue.length && !synthesizing && audioEnd - performance.now() < HURRY_MS;
 		this.speaking = true;
 		this.waiting = false;
 		this.show();
@@ -929,11 +940,14 @@ export class VoiceEngine {
 				this.trace("say", { clip, text, ...(written !== text ? { written } : {}), ...(local ? { local } : {}) });
 				this.said.push({ text, at: this.now() });
 				let started = false;
+				synthesizing = true;
 				try {
 					await this.d.speech.speak(text, {
 						signal: abort.signal,
 						onAudio: (chunk, rate) => {
 							if (abort.signal.aborted || !chunk.length) return;
+							synthesizing = false;
+							audioEnd = Math.max(audioEnd, performance.now()) + (chunk.length / rate) * 1000;
 							if (!started) {
 								started = true;
 								// The voice's own words ("One sec.") don't count as the answer having started.
@@ -953,6 +967,7 @@ export class VoiceEngine {
 				} catch (e) {
 					if (!abort.signal.aborted) this.d.out({ type: "error", text: `Text-to-speech failed: ${(e as Error).message}` });
 				}
+				synthesizing = false;
 				if (started && !abort.signal.aborted) this.d.out({ type: "play", clip, pcm: new Int16Array(0), rate: OUT_RATE, last: true, ...(local ? { local } : {}) });
 			}
 		})();
@@ -974,6 +989,8 @@ export class VoiceEngine {
 		// it's still on it.
 		let tools = 0;
 		const still = setInterval(() => {
+			// The voice is about to fall silent mid-sentence: say what's there up to its last clause.
+			if (!answered && !abort.signal.aborted && hurry()) for (let p = splitter.next(true); p; p = hurry() ? splitter.next(true) : null) say(p);
 			if (answered || abort.signal.aborted || this.waiting || queue.length || this.outstanding.size) return;
 			// The longest the person has heard nothing while it works (an approval wait aside).
 			const quiet = Math.round(performance.now() - lastProgress);
@@ -999,7 +1016,8 @@ export class VoiceEngine {
 				if (abort.signal.aborted) break;
 				if (e.kind === "text") {
 					answer += e.text;
-					for (const p of splitter.push(e.text)) say(p);
+					splitter.add(e.text);
+					for (let p = splitter.next(hurry()); p; p = splitter.next(hurry())) say(p);
 				} else if (e.kind === "tool") {
 					live.acting = true;
 					summary.tools = (summary.tools ?? 0) + 1;
