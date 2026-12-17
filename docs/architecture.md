@@ -601,7 +601,15 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     the turn it continues; 0.4 for speech that began over the voice, `speakerOver`, since its echo
     pulls the person's score down); "stop" works for anyone.
   - `speech.ts`: speech-to-text (`/audio/transcriptions`) and streamed text-to-speech
-    (`/audio/speech`, a WAV header then PCM) on Direct's model server's address and key.
+    (`/audio/speech`, a WAV header then PCM) on Direct's model server's address and key. The
+    speed setting goes to models that take `speed` (`takesSpeed`: Kokoro); for others `speak`
+    sends 1 and runs the audio through `stretch.ts` before `onAudio`, so playback, the echo
+    reference and the voice log all get the same, stretched audio. `talk.ts` reads the speed for
+    each phrase, so a change is heard at the next one.
+  - `stretch.ts`: streaming WSOLA time-stretch: 30 ms Hann frames at half-frame steps, each taken
+    at the speed's pace and nudged by up to 8 ms to where it best continues the last, so the pitch
+    stays and frames join in phase. Output starts after about 40 ms of input; `flush` makes the
+    total exactly the input's length over the speed.
   - `engine.ts`: replies run beside turn detection. Talking over the spoken answer leaves it at
     full volume until 1.2 s of the person's voice stops it (`bargeInMs`, the full voiceprint bar);
     a check that doesn't stop it is made again every 0.5 s while they keep talking
@@ -711,11 +719,13 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   `voice/voiceprint.json` (mode 600) and `onlyMe` is turned on.
 - **The window**: the chat composer gets `voice` when voice is on and ToolBelt offers `ui.voice`;
   the agents list gets a Voice row (`voice-settings`) opening the Voice settings page (form `voice`:
-  `on`, `stt`, `tts`, `voice`, `longWait`, `idle`, `show`; the "Only answer me" card with `voice-enroll`,
+  `on`, `stt`, `tts`, `voice`, `speed`, `longWait`, `idle`, `show`; the "Only answer me" card with `voice-enroll`,
   `voice-forget` and form `voice-only`). The server's speech models are listed when the page opens
   (`/models/status` on oMLX, else names) and with `voice-models`. For Kokoro the Voice choice lists
   only the voices graded C+ or better, best first, each with accent, gender, grade and what stands
-  out (`src/voice/voices.ts`). With `show: "voice"` (Voice only) the window stays a bar while
+  out (`src/voice/voices.ts`); for VibeVoice (`en-Emma_woman`) each voice by name with its
+  language and gender, English first. With no voice chosen, `pickVoice` takes an English one
+  (Heart, Emma, else the first `en-…`), and the "Best available" choice names it. With `show: "voice"` (Voice only) the window stays a bar while
   talking, even while the agent works, showing its current step; Show the chat opens the panel.
 - **Packaging**: `scripts/voice-models.ts` fetches the four models and the classifier's vocabulary
   from pinned sources (a Silero commit, a Smart Turn revision, a sherpa-onnx release, a

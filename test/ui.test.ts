@@ -365,16 +365,22 @@ test("voice: the agents list offers Voice beside the agents, on hosts that take 
 	expect(on[1]!.items[0]!.subtitle).toBe("On · ⌘⇧K starts talking · only answers you");
 });
 
-test("voice settings: models from the server, pauses, the quiet spell, and only answering you", () => {
+test("voice settings: models from the server, the speed, pauses, the quiet spell, and only answering you", () => {
 	const t = view({ page: { view: "voice" }, voice: voiceView({ models: { state: "ok", stt: ["parakeet-tdt-0.6b-v3"], tts: ["Kokoro-82M-bf16"], voices: ["af_heart", "am_adam"] } }) });
 	expect(t.subtitle).toBe("Voice settings");
 	const form = t.children.find((c) => c.type === "form") as Extract<Node, { type: "form" }>;
-	expect(form.fields.map((f) => f.id)).toEqual(["on", "stt", "tts", "voice", "longWait", "idle", "show"]);
+	expect(form.fields.map((f) => f.id)).toEqual(["on", "stt", "tts", "voice", "speed", "longWait", "idle", "show"]);
+	const speed = form.fields[4] as { value: string; options: { value: string; label: string }[] };
+	expect(speed.value).toBe("1");
+	expect(speed.options.map((o) => o.label)).toEqual(["0.8×", "0.9×", "1.0× (normal)", "1.1×", "1.2×", "1.3×", "1.4×", "1.5×"]);
 	expect((form.fields[3] as { options: { value: string; label: string }[] }).options.map((o) => o.label)).toEqual(["Best available (Heart)", "Heart"]); // am_adam is graded F+
 	expect((form.fields[1] as { options: { value: string }[] }).options.map((o) => o.value)).toEqual(["", "parakeet-tdt-0.6b-v3"]);
 	expect(card(t)).toMatchObject({ id: "only-me", actions: [{ id: "voice-enroll", label: "Record my voice" }], children: [] });
 	const enrolled = view({ page: { view: "voice" }, voice: voiceView({ hasVoiceprint: true }) });
 	expect(card(enrolled)).toMatchObject({ actions: [{ label: "Record again" }, { id: "voice-forget", tone: "destructive" }], children: [{ type: "form", id: "voice-only" }] });
+	const vibe = view({ page: { view: "voice" }, voice: voiceView({ models: { state: "ok", stt: [], tts: ["VibeVoice-Realtime-0.5B-fp16"], voices: ["de-Spk0_man", "en-Emma_woman"] } }) });
+	const vibeVoices = (vibe.children.find((c) => c.type === "form") as Extract<Node, { type: "form" }>).fields[3] as { options: { value: string; label: string }[] };
+	expect(vibeVoices.options.map((o) => o.label)).toEqual(["Best available (Emma)", "Emma", "German male"]);
 	const empty = view({ page: { view: "voice" }, voice: voiceView({ models: { state: "ok", stt: [], tts: [], voices: [] } }) });
 	expect(empty.children.some((c) => c.type === "text" && c.text.includes("Parakeet"))).toBe(true);
 });

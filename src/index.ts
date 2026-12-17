@@ -16,7 +16,7 @@ import { HEARD, Talk } from "./talk";
 import { newId, Threads, titleOf, type Keep } from "./threads";
 import { carryOver, keepSince, Ongoing, ONGOING_TITLE, splitOff, trimConversation, turnsIn, type Retired } from "./ongoing";
 import { actions, dirty, EARLIER_STEP, floating, FORMS, SUGGESTIONS, type ModelList, type Page, type SpeechModels, type TestResult } from "./ui";
-import { IDLE_CLOSE, LONG_WAITS, type VoiceSettings } from "./settings";
+import { IDLE_CLOSE, LONG_WAITS, SPEEDS, type VoiceSettings } from "./settings";
 import { cleanPhrasing, defaultOf, parse as parseTuning, PHRASE_KINDS, tuningFor } from "./voice/tuning";
 
 const data = dataDir();
@@ -670,6 +670,7 @@ export const definition: PluginDefinition = {
 			const v: VoiceSettings = { ...settings.voice };
 			if (field === "on" || field === "onlyMe") v[field] = value === true;
 			else if (field === "stt" || field === "tts" || field === "voice") v[field] = String(value ?? "");
+			else if (field === "speed" && SPEEDS.includes(Number(value))) v.speed = Number(value);
 			else if (field === "longWait" && LONG_WAITS.includes(Number(value))) v.longWait = Number(value);
 			else if (field === "idle" && IDLE_CLOSE.includes(Number(value))) v.idle = Number(value);
 			else if (field === "show" && (value === "chat" || value === "voice")) v.show = value;

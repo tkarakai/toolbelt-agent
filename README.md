@@ -65,7 +65,8 @@ strip that shows what it heard and what it's doing, your question lands in the c
 is spoken as it streams. Talk over it to interrupt, **Mute** to pause the microphone, tap **End** or
 press Esc to stop. **Voice only** keeps the window small while you talk, so you watch your screens
 change instead of the chat. Speech runs on
-the Direct's model server (oMLX with Parakeet and Kokoro; see [docs/local-models.md](docs/local-models.md#voice)),
+the Direct's model server (oMLX with Parakeet and Kokoro, or the more expressive VibeVoice; see
+[docs/local-models.md](docs/local-models.md#voice)), at the **Speech speed** you set,
 with any agent in use. **Only answer me** records three sentences so it answers only your voice. A
 small model on this Mac tells what you mean: "shut up" stops it, "thank you" gets a "you're
 welcome", "say that again" repeats the answer, "that's all" ends the conversation, and something

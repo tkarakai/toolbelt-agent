@@ -8,12 +8,12 @@ import { API_NAMES, autoApi, destination, isLocal, preset, PRESETS, sameModel, t
 import { IDLE_SUMMARY_SHARE, reserveTokens } from "./model-api/context";
 import { NOTIFY_AFTER, type KeepState } from "./keeper";
 import type { Problem, Status, Usage } from "./session";
-import { findCustom, IDLE_CLOSE, isCustom, LONG_WAITS, MODEL_API_KEY, secretPrefix, type ConnectionId, type ModelApiSettings, type Settings, type Var, type VoiceSettings } from "./settings";
+import { findCustom, IDLE_CLOSE, isCustom, LONG_WAITS, MODEL_API_KEY, SPEEDS, secretPrefix, type ConnectionId, type ModelApiSettings, type Settings, type Var, type VoiceSettings } from "./settings";
 import { ENROLL_COMPOSER, ENROLL_SENTENCES, HEARD } from "./talk";
 import type { Notes } from "./ongoing";
 import type { ThreadMeta } from "./threads";
 import { defaultOf, format, GROUPS, PHRASE_KINDS, phraseDefaults, TUNING, type Tuning } from "./voice/tuning";
-import { GOOD_VOICES, voiceChoices } from "./voice/voices";
+import { GOOD_VOICES, pickVoice, voiceChoices, voiceName } from "./voice/voices";
 
 export const DOCS = "https://github.com/tkarakai/toolbelt-agent/blob/main/docs/other-agents.md";
 export const LOCAL_DOCS = "https://github.com/tkarakai/toolbelt-agent/blob/main/docs/local-models.md";
@@ -737,8 +737,16 @@ function voiceView(s: ViewState, v: VoiceView): Node {
 					id: "voice",
 					label: "Voice",
 					value: vs.voice,
-					options: [{ value: "", label: voices.includes("af_heart") ? "Best available (Heart)" : "The model's usual voice" }, ...voiceChoices(voices, vs.voice)],
+					options: [{ value: "", label: voices.length ? `Best available (${voiceName(pickVoice(voices))})` : "The model's usual voice" }, ...voiceChoices(voices, vs.voice)],
 					...(voices.some((id) => id in GOOD_VOICES) ? { description: "Kokoro's voices graded C+ or better (A is best), best first." } : {}),
+				},
+				{
+					type: "select",
+					id: "speed",
+					label: "Speech speed",
+					value: String(vs.speed),
+					options: SPEEDS.map((n) => ({ value: String(n), label: n === 1 ? "1.0× (normal)" : `${n.toFixed(1)}×` })),
+					description: "For any voice model. Kokoro speaks faster or slower itself; with others the assistant speeds up or slows down the audio, keeping its pitch.",
 				},
 				{ type: "select", id: "longWait", label: "Wait through pauses up to", value: String(vs.longWait), options: LONG_WAITS.map((ms) => ({ value: String(ms), label: `${ms / 1000} s` })), description: "When you stop mid-sentence (“…due in the…”). Finished sentences are answered at once." },
 				{ type: "select", id: "idle", label: "End after quiet", value: String(vs.idle), options: IDLE_CLOSE.map((sec) => ({ value: String(sec), label: sec ? `${sec} seconds` : "Never" })) },

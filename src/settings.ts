@@ -60,6 +60,8 @@ export type VoiceSettings = {
 	/** Text-to-speech model and its voice. */
 	tts: string;
 	voice: string;
+	/** How fast the voice speaks (1 is the model's own pace); see voice/speech.ts `speak`. */
+	speed: number;
 	/** The longest wait through a pause mid-sentence, in ms. */
 	longWait: number;
 	/** End the conversation after this many seconds of quiet (0: never). */
@@ -73,7 +75,8 @@ export type VoiceSettings = {
 	/** Advanced: the person's own phrases for what the voice says by itself. */
 	phrases: Phrasing;
 };
-export const VOICE_DEFAULTS: VoiceSettings = { on: false, stt: "", tts: "", voice: "", longWait: 4500, idle: 30, onlyMe: false, show: "chat", tuned: {}, phrases: {} };
+export const VOICE_DEFAULTS: VoiceSettings = { on: false, stt: "", tts: "", voice: "", speed: 1, longWait: 4500, idle: 30, onlyMe: false, show: "chat", tuned: {}, phrases: {} };
+export const SPEEDS = [0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5];
 export const LONG_WAITS = [3000, 4500, 6000];
 export const IDLE_CLOSE = [15, 30, 0];
 
@@ -84,6 +87,7 @@ function parseVoice(raw: unknown): VoiceSettings {
 		stt: str(r.stt),
 		tts: str(r.tts),
 		voice: str(r.voice),
+		speed: SPEEDS.includes(r.speed as number) ? (r.speed as number) : VOICE_DEFAULTS.speed,
 		longWait: LONG_WAITS.includes(r.longWait as number) ? (r.longWait as number) : VOICE_DEFAULTS.longWait,
 		idle: IDLE_CLOSE.includes(r.idle as number) ? (r.idle as number) : VOICE_DEFAULTS.idle,
 		onlyMe: r.onlyMe === true,

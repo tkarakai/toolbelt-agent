@@ -64,8 +64,9 @@ test("saving keeps older versions' fields, without secret values, and round-trip
 	expect(loadSettings(dir)).toEqual(DEFAULTS);
 });
 
-test("voice settings: off by default; unknown waits and quiet spells fall back", () => {
+test("voice settings: off by default at normal speed; unknown speeds, waits and quiet spells fall back", () => {
 	expect(parseSettings({}).voice).toEqual(VOICE_DEFAULTS);
-	expect(parseSettings({ voice: { on: true, stt: "parakeet", tts: "kokoro", voice: "af_heart", longWait: 6000, idle: 0, onlyMe: true, show: "voice" } }).voice).toEqual({ tuned: {}, phrases: {}, on: true, stt: "parakeet", tts: "kokoro", voice: "af_heart", longWait: 6000, idle: 0, onlyMe: true, show: "voice" });
-	expect(parseSettings({ voice: { on: "yes", longWait: 99, idle: -1, show: "both" } }).voice).toEqual(VOICE_DEFAULTS);
+	expect(parseSettings({ voice: { on: true, stt: "parakeet", tts: "kokoro", voice: "af_heart", speed: 1.2, longWait: 6000, idle: 0, onlyMe: true, show: "voice" } }).voice).toEqual({ tuned: {}, phrases: {}, on: true, stt: "parakeet", tts: "kokoro", voice: "af_heart", speed: 1.2, longWait: 6000, idle: 0, onlyMe: true, show: "voice" });
+	expect(parseSettings({ voice: { on: "yes", speed: 3, longWait: 99, idle: -1, show: "both" } }).voice).toEqual(VOICE_DEFAULTS);
+	expect(VOICE_DEFAULTS.speed).toBe(1);
 });
