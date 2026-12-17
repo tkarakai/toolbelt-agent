@@ -98,6 +98,24 @@ describe("the voice engine", () => {
 		h.engine.close();
 	});
 
+	test("the voice model gets each phrase as it's said, streamed in pieces; the chat keeps what was written", async () => {
+		const written = "Your list is fine — No. 1 is settled, and a fresh No. 2 is in your Inbox.";
+		const h = harness({
+			said: ["How's my list?"],
+			stream: async function* () {
+				for (const piece of written.split(/(?<=[ .])/)) yield { kind: "text", text: piece } as AnswerEvent;
+			},
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await settle();
+		expect(h.spoken.join(" ")).toBe("Your list is fine, number 1 is settled, and a fresh number 2 is in your Inbox.");
+		expect(h.spoken.some((p) => /^\d/.test(p))).toBe(false); // "No." never ends a phrase before its number
+		h.engine.played("t1.1", "played"); // the rest is still playing when it's cut
+		h.engine.interrupt("test");
+		expect(h.out.find((m) => m.type === "cut")).toMatchObject({ spoken: "Your list is fine —" });
+		h.engine.close();
+	});
+
 	test("fillers and lone words get no answer", async () => {
 		const h = harness({ said: ["Mm-hmm."] });
 		await h.feed(concat(loud(0.6), quiet(2)));

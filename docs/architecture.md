@@ -606,6 +606,15 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     sends 1 and runs the audio through `stretch.ts` before `onAudio`, so playback, the echo
     reference and the voice log all get the same, stretched audio. `talk.ts` reads the speed for
     each phrase, so a change is heard at the next one.
+  - `speakable.ts`: an answer's phrase as the voice should say it. For any language: Markdown to
+    its words (a list's items one after another, a heading as a sentence), dashes and ellipses to
+    commas and stops, brackets to commas, URLs to their site, long IDs (hashes, UUIDs) and emoji
+    dropped. With an English voice (`englishVoice`) and text that looks English (`looksEnglish`:
+    no foreign letters in a third of its words, and a common English word in six or more), also
+    words for what's written: "No. 1", "#79" and "№" as "number", ranges, money, "%", "×",
+    times ("9:00 AM" → "9 AM"; VibeVoice garbles "a.m."), month and day abbreviations (Kokoro reads
+    "Dec" as "deck"), "e.g.", "vs.", "&", "→", "↻", "/" between words and ⌘-style keys. Unsure
+    means left alone. The agents are asked for speakable answers in the first place (`SPOKEN`).
   - `stretch.ts`: streaming WSOLA time-stretch: 30 ms Hann frames at half-frame steps, each taken
     at the speed's pace and nudged by up to 8 ms to where it best continues the last, so the pitch
     stays and frames join in phase. Output starts after about 40 ms of input; `flush` makes the
@@ -622,7 +631,9 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     call or an approval wait) it's queued and asked when the turn ends ("Got it, I'll do that
     next.", `QUEUED`); "stop" stops either way. Picking up again before the reply could be heard,
     and before the agent acts, joins both parts. Answers are split into phrases
-    (`PhraseSplitter`) and spoken as they stream. The voice's own phrases (`local`; never part of
+    (`PhraseSplitter`; "No." before a number never ends one) and spoken as they stream, each
+    through `speakable` first (`Speech.speakable`, bound by `talk.ts` to the voice's language):
+    the voice model gets it in words, while `cut` and the chat keep what was written. The voice's own phrases (`local`; never part of
     what `cut` reports): a short acknowledgement when the work will take a while and nothing was said
     yet, after 0.7 s of quiet or as the second tool call starts (`ACKS`, `ackAfterMs`, `ackTools`, 14 variations, never the
     same twice running; an answer that is ready sooner skips it), "I need
@@ -667,7 +678,8 @@ microphone and the speaker on each screen; the plugin owns the conversation.
 - **The controller** (`src/talk.ts`) starts an engine per voice session (the models load on the
   first one), feeds it the session's audio, plays its clips with `ctx.voice`, and answers a turn by
   asking it in the chat (`AgentSession.ask(text, { spoken: true })`, which adds `SPOKEN`, asking for
-  a short plain answer) while listening to the session's updates (`AgentSession.listen`): message
+  a short answer written as it's heard: no Markdown, symbols or dashes, numbers as they're said,
+  no abbreviations, URLs or IDs) while listening to the session's updates (`AgentSession.listen`): message
   chunks, tool calls and approval waits (`Chat.waiting`, shown as `waiting`; `show_screen` counts
   as an approval tool, since it asks when there's no grant). A barge-in stops the agent (`session/cancel`) and marks the answer with what was
   heard (`Chat.cut`); a joined turn takes back the question it continues (`Chat.retract`). Spoken
@@ -704,7 +716,8 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   - `asked` (the text sent to the agent, and the turn it continues), `joins` (by the controller
     or by timing), `queued` (said while the agent acts), `ignored` (the words and the reason),
     `bye` (saying it, held while something is heard, cancelled because the person spoke, ended).
-  - `say` (each phrase the voice speaks: clip, text, `local` for its own phrases), `played` (a
+  - `say` (each phrase the voice speaks: clip, text as spoken, `written` when the answer had it
+    otherwise, `local` for its own phrases), `played` (a
     clip's length and `lateMs`, the delay of the network and the device's buffer), `cut` (what
     was heard of an answer that was stopped), `step` (during an answer: a tool call and its
     plugin, an approval wait, catching up).

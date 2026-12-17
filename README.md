@@ -62,7 +62,8 @@ earlier ones; parts older than **Keep chats** are deleted.
 With ToolBelt 0.13.0 or newer, the gear's **Voice** page turns on talking: a microphone shows
 beside the box (and ⌘⇧K starts a conversation from anywhere in ToolBelt). Speak; the box becomes a
 strip that shows what it heard and what it's doing, your question lands in the chat, and the answer
-is spoken as it streams. Talk over it to interrupt, **Mute** to pause the microphone, tap **End** or
+is spoken as it streams, in words as you'd say them ("number 2", "9 AM", no symbols or Markdown read
+out) while the chat shows it as written. Talk over it to interrupt, **Mute** to pause the microphone, tap **End** or
 press Esc to stop. **Voice only** keeps the window small while you talk, so you watch your screens
 change instead of the chat. Speech runs on
 the Direct's model server (oMLX with Parakeet and Kokoro, or the more expressive VibeVoice; see

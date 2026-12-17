@@ -50,6 +50,19 @@ export function vibeVoice(id: string): { label: string; sub: string; english: bo
 }
 
 /** The voice used when none is chosen: an English one (Kokoro's Heart, VibeVoice's Emma, else the first `en-…`). */
+/**
+ * Whether a voice speaks English: Kokoro's a… (American) and b… (British) voices, VibeVoice's en-
+ * and in- voices, and any voice whose language can't be told from its name (the model's usual one).
+ * Kokoro's e, f, h, i, j, p and z voices speak Spanish, French, Hindi, Italian, Japanese,
+ * Portuguese and Chinese.
+ */
+export function englishVoice(voice: string): boolean {
+	const vibe = vibeVoice(voice);
+	if (vibe) return vibe.english;
+	const kokoro = /^([a-z])[fm]_[a-z]+$/.exec(voice);
+	return kokoro ? kokoro[1] === "a" || kokoro[1] === "b" : true;
+}
+
 export const pickVoice = (list: string[]) => ["af_heart", "en-Emma_woman"].find((v) => list.includes(v)) ?? list.find((v) => /^en[-_]/i.test(v)) ?? list[0] ?? "";
 
 /** What a voice is called in the settings: its name for Kokoro and VibeVoice, else its id. */

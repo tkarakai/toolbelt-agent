@@ -148,7 +148,8 @@ export async function voices(s: SpeechServer, model: string): Promise<string[]> 
 /** The best guesses when nothing's chosen: Parakeet for listening, Kokoro for speaking (and pickVoice, voices.ts). */
 export const pickStt = (ids: string[]) => ids.find((id) => /parakeet/i.test(id)) ?? ids[0] ?? "";
 export const pickTts = (ids: string[]) => ids.find((id) => /kokoro/i.test(id)) ?? ids[0] ?? "";
-export { pickVoice } from "./voices.ts";
+export { englishVoice, pickVoice } from "./voices.ts";
+export { speakable } from "./speakable.ts";
 
 function dataChunk(b: Uint8Array): number {
 	for (let i = 12; i + 8 <= b.length; i++) if (b[i] === 0x64 && b[i + 1] === 0x61 && b[i + 2] === 0x74 && b[i + 3] === 0x61) return i + 8; // "data"

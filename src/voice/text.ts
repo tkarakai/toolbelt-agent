@@ -1,5 +1,5 @@
-// Text helpers: word error rate, speakable text, and splitting a token stream into phrases
-// that text-to-speech can start on.
+// Text helpers: word error rate, and splitting a token stream into phrases that text-to-speech
+// can start on (what each phrase becomes for the voice is speakable.ts).
 
 const UNITS: Record<string, number> = {
 	zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
@@ -87,26 +87,6 @@ export function missingTerms(terms: string[], text: string): string[] {
 	return terms.filter((term) => !t.includes(term.toLowerCase().replace(/\s+/g, "")));
 }
 
-/** Markdown and symbols that read badly aloud, removed or spelled out. */
-export function speakable(text: string): string {
-	return text
-		.replace(/```[\s\S]*?```/g, " ")
-		.replace(/`([^`]*)`/g, "$1")
-		.replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-		.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-		.replace(/^\s{0,3}#{1,6}\s+/gm, "")
-		.replace(/^\s*[-*+]\s+/gm, "")
-		.replace(/^\s*\d+\.\s+/gm, "")
-		.replace(/\*\*([^*]+)\*\*/g, "$1")
-		.replace(/\*([^*]+)\*/g, "$1")
-		.replace(/_([^_]+)_/g, "$1")
-		.replace(/\|/g, ", ")
-		.replace(/\s*→\s*/g, " to ")
-		.replace(/&/g, " and ")
-		.replace(/\s+/g, " ")
-		.trim();
-}
-
 /**
  * Splits streamed text into phrases for text-to-speech as early as is natural: at sentence
  * ends, and at a comma, colon or semicolon once a phrase is long enough to sound whole.
@@ -155,6 +135,8 @@ export class PhraseSplitter {
 			const end = m.index + m[1]!.length;
 			const before = b.slice(Math.max(0, m.index - 3), m.index + 1);
 			if (/\b(e\.g|i\.e|vs|etc|Mr|Dr|St)\.$/i.test(before) || /\d\.$/.test(before)) continue;
+			// "No. 1": a number follows (or may, when nothing has come after it yet).
+			if (/\bN[oO]s?\.$/.test(b.slice(Math.max(0, m.index - 3), end)) && /^(\d|$)/.test(b.slice(m.index + m[0].length))) continue;
 			if (end >= Math.min(min, 4)) return end;
 		}
 		// Clause break once long enough.

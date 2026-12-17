@@ -228,6 +228,7 @@ export class Talk {
 			const tts = s.tts || l.speech.pickTts(models.tts);
 			if (!stt || !tts) throw new Error(`Talking needs a speech-to-text and a text-to-speech model on your model server (${server.url}). In oMLX, add Parakeet and Kokoro.`);
 			const voice = s.voice || l.speech.pickVoice(await l.speech.voices(server, tts));
+			const english = l.speech.englishVoice(voice);
 			const voiceprint = s.onlyMe ? l.speaker.loadVoiceprint(this.o.dir) : null;
 			if (this.live !== live) return;
 			this.o.record?.({ e: "start", session: live.session, ...(this.o.audio?.file ? { audio: this.o.audio.file } : {}), stt, tts, voice, speed: s.speed, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: s.idle, tuned: s.tuned, config: engineConfig(s.tuned, s.phrases) });
@@ -255,6 +256,7 @@ export class Talk {
 					transcribe: (audio) => l.speech.transcribe(server, audio, stt, { prompt: VOCABULARY }),
 					// The speed is read for each phrase, so a change in the settings is heard at the next one.
 					speak: (text, o) => l.speech.speak(server, text, tts, { voice, speed: this.o.settings().speed, signal: o.signal, onAudio: o.onAudio }),
+					speakable: (text) => l.speech.speakable(text, { english }),
 				},
 				answer: (text, o) => this.answer(text, o),
 				out: (m) => this.out(live.session, m),
