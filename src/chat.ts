@@ -50,14 +50,25 @@ export class Chat {
 	}
 
 	/**
-	 * An answer the person cut short by talking over it (voice): it keeps what they heard, marked
-	 * as interrupted. The agent keeps its full answer in its own history.
+	 * An answer the person cut short by talking over it (voice): what they heard stays as it was,
+	 * then a ⏸ where they cut in, then what wasn't said, in italics, to read back. `spoken` is what
+	 * the voice said of the turn, which can start in an earlier message (before a tool call). The
+	 * agent keeps its full answer in its own history.
 	 */
 	cut(spoken: string) {
 		const last = [...this.messages].reverse().find((m) => m.role === "assistant" || m.role === "user");
 		if (!last || last.role !== "assistant") return;
 		this.answer = null;
-		last.text = spoken.trim() ? `${spoken.trim()} … *(interrupted)*` : "*(interrupted before it spoke)*";
+		const text = last.text.trim();
+		if (!text) {
+			last.text = "*(interrupted before it spoke)*";
+			return;
+		}
+		const at = spokenUpTo(text, spoken);
+		const heard = text.slice(0, at).trimEnd();
+		const rest = text.slice(at).trim();
+		const unsaid = rest.split("\n").map((line) => (line.trim() ? `*${line.trim()}*` : "")).join("\n");
+		last.text = [heard, "⏸", unsaid].filter(Boolean).join(rest.includes("\n") && heard ? "\n\n" : " ");
 	}
 
 	/** Takes back the person's last question and what followed it (voice: they carried on, so it's asked again whole). */
@@ -207,6 +218,25 @@ export class Chat {
 }
 
 /** `Chat.visible` of any messages (the ongoing conversation's, with older parts loaded before them). */
+/**
+ * Where what was said ends in `text`: after the most of its first words that are the last words of
+ * `spoken` (which can start in an earlier message). 0 when none of it was said here.
+ */
+export function spokenUpTo(text: string, spoken: string): number {
+	const key = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+	const tokens = [...text.matchAll(/\S+/g)].map((m) => ({ key: key(m[0]), end: m.index + m[0].length }));
+	const words = tokens.filter((w) => w.key);
+	const said = (spoken.match(/\S+/g) ?? []).map(key).filter(Boolean);
+	for (let k = Math.min(words.length, said.length); k > 0; k--) {
+		if (!words.slice(0, k).every((w, i) => w.key === said[said.length - k + i])) continue;
+		// A dash or ellipsis right after the last word was said with it.
+		let i = tokens.indexOf(words[k - 1]!);
+		while (tokens[i + 1] && !tokens[i + 1]!.key) i++;
+		return tokens[i]!.end;
+	}
+	return 0;
+}
+
 export function visibleOf(messages: readonly Message[], turns = VISIBLE_TURNS): { messages: Message[]; hidden: number } {
 	const copy = (m: Message): Message => ({ ...m, ...(m.tool ? { tool: { ...m.tool } } : {}) });
 	const isTurn = (m: Message) => m.role === "user" || m.role === "assistant";

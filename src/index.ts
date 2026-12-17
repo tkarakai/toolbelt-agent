@@ -261,7 +261,7 @@ let idleTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleIdle(ms = 1500) {
 	if (idleTimer) clearTimeout(idleTimer);
 	const last = [...session.chat.messages].reverse().find((m) => m.role === "assistant");
-	if (last && /\?[\s*_)"”’…]*$/.test(last.text.replace(/\*\(interrupted[^)]*\)\*$/, "").trim())) ms = Math.max(ms, 8000);
+	if (last && /\?[\s*_)"”’…]*$/.test(last.text.replace(/(\*\(interrupted[^)]*\)\*|⏸)$/, "").trim())) ms = Math.max(ms, 8000);
 	idleTimer = setTimeout(() => {
 		idleTimer = null;
 		if (!session.busy && !talk.speaking && !talk.hearing) void session.idle();

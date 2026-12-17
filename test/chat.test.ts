@@ -82,3 +82,30 @@ test("ToolBelt's progress relayed by the agent shows at once, for any tool, and 
 	expect(c.messages[0]!.text).toBe("running…");
 	expect(c.waiting).toBe(false);
 });
+
+test("an interrupted answer keeps what wasn't said, after a ⏸ where the person cut in", () => {
+	const chat = new Chat();
+	chat.user("How's my list?", true);
+	chat.apply({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Your list is fine — number 1 is settled. A fresh number 2 is in your Inbox." } });
+	chat.cut("Your list is fine —");
+	expect(chat.messages.at(-1)!.text).toBe("Your list is fine — ⏸ *number 1 is settled. A fresh number 2 is in your Inbox.*");
+});
+
+test("a cut answer: all of it said, none of it, no answer yet, and words said before a tool call", () => {
+	const answer = (text: string, spoken: string, before?: string) => {
+		const chat = new Chat();
+		chat.user("What's overdue?", true);
+		if (before) {
+			chat.apply({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: before } });
+			chat.apply({ sessionUpdate: "tool_call", toolCallId: "1", title: "read_screen", status: "in_progress" });
+		}
+		if (text) chat.apply({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+		chat.cut(spoken);
+		return chat.messages.at(-1)!.text;
+	};
+	expect(answer("Three tasks are overdue.", "Three tasks are overdue.")).toBe("Three tasks are overdue. ⏸");
+	expect(answer("Three tasks are overdue.", "")).toBe("⏸ *Three tasks are overdue.*");
+	expect(answer("", "")).toBe("What's overdue?"); // no answer to mark: the chat is left as it was
+	expect(answer("Three are overdue. The first is the report.", "Let me look. Three are overdue.", "Let me look.")).toBe("Three are overdue. ⏸ *The first is the report.*");
+	expect(answer("Three are overdue.\n\nThe first is the report.\nThe second is the bill.", "Three are overdue.")).toBe("Three are overdue.\n\n⏸\n\n*The first is the report.*\n*The second is the bill.*");
+});

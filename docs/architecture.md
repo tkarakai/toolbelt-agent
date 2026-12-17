@@ -694,8 +694,8 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   list joined with commas is one long sentence to listen to), no Markdown, symbols or dashes,
   numbers as they're said, no abbreviations, URLs or IDs) while listening to the session's updates (`AgentSession.listen`): message
   chunks, tool calls and approval waits (`Chat.waiting`, shown as `waiting`; `show_screen` counts
-  as an approval tool, since it asks when there's no grant). A barge-in stops the agent (`session/cancel`) and marks the answer with what was
-  heard (`Chat.cut`); a joined turn takes back the question it continues (`Chat.retract`). Spoken
+  as an approval tool, since it asks when there's no grant). A barge-in stops the agent (`session/cancel`) and marks where it was cut
+  (`Chat.cut`: what was heard as written, a ⏸, then the unsaid rest in italics); a joined turn takes back the question it continues (`Chat.retract`). Spoken
   questions show as "You · spoken". Notes: "Not your voice" with **That was me** (`voice-heard`,
   which answers the refused turn) and "Not answered: “…”", for 5 s. A spoken question the agent
   couldn't answer (it didn't start, ToolBelt is out of reach) gets the problem said aloud
