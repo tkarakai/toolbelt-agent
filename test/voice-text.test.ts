@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { echoes, heardAs, PhraseSplitter, speakable, textCompleteness, waitAfterPause, wer } from "../src/voice/text";
+import { echoes, heardAs, PhraseSplitter, textCompleteness, waitAfterPause, wer } from "../src/voice/text";
+import { speakable } from "../src/voice/speakable";
 
 test("WER ignores case, punctuation and number words", () => {
 	expect(wer("Is anything running on port three thousand?", "is anything running on port 3 thousand")).toBe(0);
@@ -26,7 +27,15 @@ test("decimals and abbreviations don't end a phrase", () => {
 });
 
 test("speakable text drops markdown", () => {
-	expect(speakable("**Three** tasks:\n- `tax` filing\n- [docs](http://x)")).toBe("Three tasks: tax filing docs");
+	expect(speakable("**Three** tasks:\n- `tax` filing\n- [docs](http://x)")).toBe("Three tasks: tax filing, docs");
+});
+
+test("\"No.\" before a number doesn't end a phrase, even before the number has streamed in", () => {
+	const s = new PhraseSplitter({ firstMinChars: 1 });
+	const out = [...s.push("Fine. A fresh No. "), ...s.push("2 is ready. "), ...s.flush()];
+	expect(out).toEqual(["Fine.", "A fresh No. 2 is ready."]);
+	const t = new PhraseSplitter({ firstMinChars: 1 });
+	expect([...t.push("I said No. Then left. "), ...t.flush()]).toEqual(["I said No.", "Then left."]);
 });
 
 describe("heardAs", () => {

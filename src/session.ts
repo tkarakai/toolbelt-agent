@@ -38,9 +38,10 @@ export function introFor(agent: string | null): string {
 
 /**
  * What a spoken question carries for the agent (voice, `ui.voice`): the words were transcribed and
- * the answer is read aloud, so it should be short and plain.
+ * the answer is read aloud, so it should be short and written as it's heard. Whatever still comes
+ * through written is said in words before the voice model gets it (voice/speakable.ts).
  */
-export const SPOKEN = "(Said out loud and transcribed; your answer is read aloud. Answer in one to three short spoken sentences and lead with the answer. No Markdown, lists, tables, headings, code, links or emoji. Round numbers, and mention at most three items, then say how many more there are.)";
+export const SPOKEN = "(Said out loud and transcribed; your answer is read aloud, so write it as it should be heard. Answer in one to three short sentences and lead with the answer. Use only words and plain punctuation: no Markdown, lists, tables, headings, code, links, emoji, symbols or dashes. Say numbers as they're spoken: \"number 2\" or \"task 79\", not \"No. 2\" or \"#79\"; \"20 percent\", \"9 AM\", \"December 13\". No abbreviations, and never read out URLs or IDs. Round numbers, and mention at most three items, then say how many more there are.)";
 
 /**
  * How long a ToolBelt call that may ask the person (\`APPROVAL_TOOLS\`) runs before it shows as

@@ -19,7 +19,8 @@ import { cosine, type SpeakerEncoder, trimSilence } from "./speaker.ts";
 import { decide } from "./decide.ts";
 import type { IntentClassifier } from "./intent.ts";
 import { heardFrom, type Controller, type Decision, type Doing } from "./controller.ts";
-import { echoes, heardAs, normalizeWords, PhraseSplitter, speakable, type Heard } from "./text.ts";
+import { echoes, heardAs, normalizeWords, PhraseSplitter, type Heard } from "./text.ts";
+import { speakable } from "./speakable.ts";
 import { type PauseRecord, type SileroVad, type SmartTurn, TurnDetector } from "./turn.ts";
 
 export type EngineConfig = {
@@ -147,6 +148,8 @@ export type Answerer = (text: string, o: { signal: AbortSignal; continues: boole
 export type Speech = {
 	transcribe(audio16k: Float32Array): Promise<{ text: string; ms: number }>;
 	speak(text: string, o: { signal: AbortSignal; onAudio: (chunk: Float32Array, rate: number) => void }): Promise<void>;
+	/** An answer's phrase as the voice should say it (speakable.ts, for the voice's language). */
+	speakable?: (text: string) => string;
 };
 
 /** One turn, for the voice log: what was heard, what was made of it and why, and the timings. */
@@ -241,7 +244,8 @@ type Live = {
 	/** When its reply first went out to be played. */
 	audibleAt?: number;
 	/** Phrases sent to be played, by clip, and which the device finished (`local`: the voice's own, not the answer). */
-	phrases: Map<string, { text: string; played: boolean; local: boolean }>;
+	/** What each clip says: `text` as spoken, `written` as the answer has it (the chat's, when cut). */
+	phrases: Map<string, { text: string; written: string; played: boolean; local: boolean }>;
 	/** The agent started acting (a tool call, an approval): a new request waits for it instead of cancelling it. */
 	acting: boolean;
 	/** Says something of the voice's own in this reply's turn (between its phrases). */
@@ -522,7 +526,7 @@ export class VoiceEngine {
 			if (!cur.done) cur.abort.abort(reason);
 			cur.summary.interrupted = true;
 			cur.summary.endedBy ??= reason;
-			const spoken = [...cur.phrases.values()].filter((p) => p.played && !p.local).map((p) => p.text).join(" ");
+			const spoken = [...cur.phrases.values()].filter((p) => p.played && !p.local).map((p) => p.written).join(" ");
 			this.d.out({ type: "cut", turn: cur.id, spoken });
 		}
 		this.local.abort?.abort();
@@ -898,7 +902,7 @@ export class VoiceEngine {
 	private async speakAnswer(live: Live, source?: AsyncIterable<AnswerEvent>) {
 		const { abort, id, summary } = live;
 		const t0 = performance.now();
-		const queue: { text: string; local?: PhraseKind }[] = [];
+		const queue: { text: string; written: string; local?: PhraseKind }[] = [];
 		let wake: (() => void) | null = null;
 		let answered = false;
 		let said = false;
@@ -919,10 +923,10 @@ export class VoiceEngine {
 					await new Promise<void>((r) => (wake = r));
 					continue;
 				}
-				const { text, local } = next;
+				const { text, written, local } = next;
 				const clip = `t${id}.${++n}`;
-				live.phrases.set(clip, { text, played: false, local: !!local });
-				this.trace("say", { clip, text, ...(local ? { local } : {}) });
+				live.phrases.set(clip, { text, written, played: false, local: !!local });
+				this.trace("say", { clip, text, ...(written !== text ? { written } : {}), ...(local ? { local } : {}) });
 				this.said.push({ text, at: this.now() });
 				let started = false;
 				try {
@@ -955,13 +959,13 @@ export class VoiceEngine {
 		const splitter = new PhraseSplitter();
 		const step = (m: Omit<Extract<EngineOut, { type: "step" }>, "type" | "turn">) => this.d.out({ type: "step", turn: id, ...m });
 		const say = (phrase: string, local?: PhraseKind) => {
-			const text = local ? phrase : speakable(phrase);
+			const text = local ? phrase : (this.d.speech.speakable ?? speakable)(phrase);
 			if (!text) return;
 			if (!local) summary.firstPhraseMs ??= performance.now() - t0;
 			else step({ step: "said", kind: local });
 			said = true;
 			lastProgress = performance.now();
-			queue.push({ text, ...(local ? { local } : {}) });
+			queue.push({ text, written: phrase, ...(local ? { local } : {}) });
 			wake?.();
 		};
 		live.say = (text, kind) => say(text, kind);
