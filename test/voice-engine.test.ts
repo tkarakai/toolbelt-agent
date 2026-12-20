@@ -518,8 +518,8 @@ describe("the voice engine", () => {
 	});
 
 	test("after the quiet spell it says it stops listening, then ends itself, once", async () => {
-		const h = harness({ said: [], config: { idleCloseMs: 50 } });
-		h.advance(100);
+		const h = harness({ said: [], config: { idleCloseMs: 1000 } });
+		await h.feed(quiet(1.2)); // the microphone sends silence
 		await new Promise((r) => setTimeout(r, 1100));
 		expect(h.spoken).toEqual([BYE]);
 		expect(h.out.some((m) => m.type === "end")).toBe(false);
@@ -532,8 +532,8 @@ describe("the voice engine", () => {
 	});
 
 	test("its own goodbye, heard by the microphone, doesn't keep the conversation going", async () => {
-		const h = harness({ said: ["I'll stop listening for now."], config: { idleCloseMs: 50 } });
-		h.advance(100);
+		const h = harness({ said: ["I'll stop listening for now."], config: { idleCloseMs: 1000 } });
+		await h.feed(quiet(1.2)); // the microphone sends silence
 		await new Promise((r) => setTimeout(r, 1100));
 		expect(h.spoken).toEqual([BYE]);
 		await h.feed(loud(1)); // the goodbye coming back, still being heard as it finishes
@@ -547,8 +547,8 @@ describe("the voice engine", () => {
 	});
 
 	test("talking during the goodbye keeps the conversation going", async () => {
-		const h = harness({ said: ["What's overdue?"], config: { idleCloseMs: 50 } });
-		h.advance(100);
+		const h = harness({ said: ["What's overdue?"], config: { idleCloseMs: 1000 } });
+		await h.feed(quiet(1.2)); // the microphone sends silence
 		await new Promise((r) => setTimeout(r, 1100));
 		expect(h.spoken).toEqual([BYE]);
 		await h.feed(concat(loud(1), quiet(0.5)));
@@ -666,7 +666,7 @@ describe("the voice engine", () => {
 	});
 
 	test("muted: a turn being heard is dropped, and the quiet spell waits for unmuting", async () => {
-		const h = harness({ said: ["Show me the overdue"], config: { idleCloseMs: 50 } });
+		const h = harness({ said: ["Show me the overdue"], config: { idleCloseMs: 1000 } });
 		await h.feed(loud(0.6));
 		h.engine.mute(true);
 		await settle();
@@ -677,9 +677,94 @@ describe("the voice engine", () => {
 		expect(h.out.some((m) => m.type === "end")).toBe(false);
 		h.engine.mute(false);
 		await settle();
-		h.advance(100);
+		await h.feed(quiet(1.2));
 		await new Promise((r) => setTimeout(r, 1100));
 		expect(h.spoken).toEqual([BYE]);
+		h.engine.close();
+	});
+});
+
+// The microphone's audio stopping mid-conversation (a hidden window; voice log, December 2026): the
+// quiet spell runs on the wall clock, whatever was half-heard or never reported played.
+describe("when the microphone's audio stops arriving", () => {
+	const tick = () => new Promise((r) => setTimeout(r, 1100)); // the quiet spell is checked each second
+	const ends = (out: EngineOut[]) => out.filter((m) => m.type === "end");
+
+	test("stopping mid-turn still ends the conversation after the quiet spell, without a goodbye", async () => {
+		const h = harness({ said: ["What's overdue?"], config: { idleCloseMs: 1000 } });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		for (const c of clips(h.out)) h.engine.played(c, "played");
+		await h.feed(loud(0.4)); // someone starts talking, then no more audio comes
+		h.advance(1500);
+		await tick();
+		expect(ends(h.out)).toEqual([{ type: "end", reason: "quiet" }]);
+		expect(h.spoken).not.toContain(BYE);
+		expect(h.out.some((m) => m.type === "trace" && m.e === "bye" && m.data.why === "no microphone audio")).toBe(true);
+		h.engine.close();
+	});
+
+	test("an answer that finishes after the audio stopped ends without waiting for a goodbye nobody reports played", async () => {
+		let release!: () => void;
+		const h = harness({ said: ["Add green chili to the Costco list."], slowAnswer: new Promise<void>((r) => (release = r)), config: { idleCloseMs: 1000 } });
+		await h.feed(concat(loud(1), quiet(0.5))); // the last audio: the agent is still working
+		h.advance(1200);
+		await tick();
+		expect(ends(h.out)).toEqual([]); // mid-answer: not yet
+		release();
+		await settle();
+		for (const c of clips(h.out)) h.engine.played(c, "played");
+		h.advance(500);
+		await tick();
+		expect(ends(h.out)).toEqual([{ type: "end", reason: "quiet" }]);
+		await tick();
+		expect(ends(h.out)).toHaveLength(1); // once
+		h.engine.close();
+	});
+
+	test("an answer or an approval still in progress gets four quiet spells with no audio", async () => {
+		const h = harness({
+			said: ["Rename the task."],
+			stream: async function* (_t, signal) {
+				yield { kind: "waiting", on: true } as AnswerEvent;
+				await new Promise((r) => signal.addEventListener("abort", r));
+			},
+			config: { idleCloseMs: 1000, sayWaiting: false },
+		});
+		await h.feed(concat(loud(1), quiet(0.5)));
+		h.advance(3000);
+		await tick();
+		expect(ends(h.out)).toEqual([]);
+		h.advance(1500);
+		await tick();
+		expect(ends(h.out)).toEqual([{ type: "end", reason: "quiet" }]);
+		h.engine.close();
+	});
+
+	test("muted with no audio, it ends after ten quiet spells", async () => {
+		const h = harness({ said: [], config: { idleCloseMs: 1000 } });
+		await h.feed(quiet(0.3));
+		h.engine.mute(true);
+		await settle();
+		h.advance(5000);
+		await tick();
+		expect(ends(h.out)).toEqual([]);
+		h.advance(6000);
+		await tick();
+		expect(ends(h.out)).toEqual([{ type: "end", reason: "quiet" }]);
+		h.engine.close();
+	});
+
+	test("a goodbye the device never reports played still ends the conversation", async () => {
+		const h = harness({ said: [], config: { idleCloseMs: 1000 } });
+		await h.feed(quiet(1.2));
+		await tick();
+		expect(h.spoken).toEqual([BYE]);
+		expect(ends(h.out)).toEqual([]);
+		await h.feed(quiet(0.3)); // the microphone still sends silence
+		h.advance(10_000);
+		await h.feed(quiet(0.06));
+		await tick();
+		expect(ends(h.out)).toEqual([{ type: "end", reason: "quiet" }]);
 		h.engine.close();
 	});
 });
