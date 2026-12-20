@@ -157,7 +157,10 @@ export class Talk {
 			live.engine?.played(p.clip, p.outcome);
 		},
 		mute: (session: string, on: boolean) => {
-			if (this.live?.session === session) this.live.engine?.mute(on);
+			if (this.live?.session !== session) return;
+			// In the log, so a conversation that went quiet shows whether the person muted it.
+			this.o.record?.({ e: on ? "mute" : "unmute", session });
+			this.live.engine?.mute(on);
 		},
 		stop: (session: string, reason: VoiceStopReason) => this.stopped(session, reason),
 	};
