@@ -715,7 +715,7 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   its inputs and outcome go to this log (the engine's `trace`). The events:
   - `start` (the models, the changed settings as `tuned`, the whole engine `config`), `warm`
     (what, ms), `controller` (the decision model picked), `state` (each change of what the strip
-    shows), `error`, `end`.
+    shows), `mute` and `unmute` (the person pressed Mute or Unmute), `error`, `end`.
   - `speech`: `start` (was the voice playing, was the agent busy, ms since it last played),
     `confirmed` (does it carry on the last turn, with the voice check's score), `cancelled`.
   - `pause`: Smart Turn's probability, the words so far, the rules' verdict, the wait chosen and
