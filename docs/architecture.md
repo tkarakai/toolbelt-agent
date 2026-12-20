@@ -674,7 +674,11 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     that has played; the person talking meanwhile keeps it going. Speech that starts over the
     goodbye doesn't by itself: the end is held (`byeDue`) until that turn is heard, and stands
     when it was the goodbye's own echo, another voice or nothing. Muting (`voice.mute`) drops a turn being
-    heard and stops the quiet spell counting until unmuted.
+    heard and stops the quiet spell counting until unmuted. The spell runs on the wall clock, not on
+    audio: when no microphone audio has arrived for the quiet spell (a hidden window), it ends without a
+    goodbye, whatever was half-heard; with an answer or an approval still in progress it waits four
+    spells (`DEAF_BUSY_FACTOR`). Muted, it ends after ten spells (`MUTED_FACTOR`), and a goodbye the
+    device doesn't report played within 10 s (`BYE_WAIT_MS`) ends it anyway.
   - `tuning.ts`: the table behind **Advanced** in the voice settings: every timing and spoken extra
     of the engine (filler delay and count, reminders, turn-taking waits, barge-in length, the echo
     and own-voice limits), each with its label, usual values and range, and a switch for each

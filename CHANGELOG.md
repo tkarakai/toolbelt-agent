@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A spoken conversation now ends when nobody is talking, even after your microphone stops reaching the Assistant (a hidden window, for instance). It used to stay open for hours when the audio stopped in the middle of something you were saying, or while the microphone was muted, or when the goodbye was never reported played. Now it ends after the quiet time you set (30 seconds by default) with no audio arriving, without saying goodbye; if it's still answering or waiting for you to allow a change, it waits four times as long. A muted conversation ends after ten times the quiet time.
 
 ## 0.19.0 — 2026-12-17
 - Talking over a spoken answer no longer deletes the rest of it from the chat. The answer used to shrink to what the voice had said, followed by "(interrupted)"; now what it said stays as it was, a ⏸ marks where you cut in, and the part it didn't say follows in italics, so you can still read it.

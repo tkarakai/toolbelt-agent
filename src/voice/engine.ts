@@ -12,7 +12,8 @@
 //   about?") drops the first reply: both parts are answered as one.
 // - Fillers, backchannels, lone words and cut-off fragments get no answer; "stop" just stops.
 // - With a voiceprint, turns that don't sound like you get no answer ("stop" works for anyone).
-// - After `idleCloseMs` of quiet the conversation ends itself.
+// - After `idleCloseMs` of quiet the conversation ends itself, on the wall clock: also when the
+//   microphone's audio stops arriving (a hidden window), mid-turn or muted.
 import type { VoiceState } from "@toolbelt/sdk";
 import { concat, resample } from "./audio.ts";
 import { cosine, type SpeakerEncoder, trimSilence } from "./speaker.ts";
@@ -269,6 +270,16 @@ const OUT_RATE = 24000;
  */
 const HURRY_MS = 1000;
 /**
+ * The quiet spell is measured on the wall clock, not by audio: a device whose microphone stops
+ * reaching the plugin (a hidden window) leaves a turn half-heard forever and may never report the
+ * goodbye played. With no audio for `idleCloseMs` it ends without a goodbye; mid-answer or at an
+ * approval it waits `DEAF_BUSY_FACTOR` times as long. Muted, it ends after `MUTED_FACTOR` times the
+ * quiet spell. A goodbye not reported played within `BYE_WAIT_MS` ends it anyway.
+ */
+const DEAF_BUSY_FACTOR = 4;
+const MUTED_FACTOR = 10;
+const BYE_WAIT_MS = 10_000;
+/**
  * The answer's first phrase waits up to this for its sentence to end, rather than starting at its
  * first comma or colon: a first clause said on its own sounds like a sentence of its own (a break,
  * the pitch starting over). Counted from when that clause could have been said, so the voice starts
@@ -325,6 +336,12 @@ export class VoiceEngine {
 	private turnId = 0;
 	private closed = false;
 	private lastActivity: number;
+	/** When the microphone's audio last arrived (or the conversation started, or was muted or unmuted): wall clock. */
+	private lastAudioAt: number;
+	/** When the goodbye was sent to be said. */
+	private byeAt = 0;
+	/** It asked to end (`end`): once. */
+	private ended = false;
 	private idleTimer: ReturnType<typeof setInterval>;
 	private lastAnswer = "";
 	private words: string | undefined;
@@ -353,7 +370,7 @@ export class VoiceEngine {
 		this.config = { ...ENGINE_DEFAULTS, ...d.config };
 		this.detector = new TurnDetector(d.vad, d.smart);
 		this.applyTurnOptions();
-		this.lastActivity = this.now();
+		this.lastActivity = this.lastAudioAt = this.now();
 		this.idleTimer = setInterval(() => this.checkIdle(), 1000);
 		this.show();
 	}
@@ -440,6 +457,7 @@ export class VoiceEngine {
 	}
 
 	pushFloat(chunk: Float32Array) {
+		this.lastAudioAt = this.now();
 		this.chain = this.chain.then(() => this.handleAudio(chunk)).catch((e) => this.d.out({ type: "error", text: String((e as Error)?.message ?? e) }));
 	}
 
@@ -558,10 +576,12 @@ export class VoiceEngine {
 		clearInterval(this.idleTimer);
 	}
 
-	private endQuiet() {
+	private endQuiet(why?: string) {
 		this.byeDue = false;
-		if (this.closed) return;
-		this.trace("bye", { step: "ended" });
+		this.byeClip = null;
+		if (this.closed || this.ended) return;
+		this.ended = true;
+		this.trace("bye", { step: "ended", ...(why ? { why } : {}) });
 		this.d.out({ type: "end", reason: "quiet" });
 	}
 
@@ -581,11 +601,14 @@ export class VoiceEngine {
 
 	/**
 	 * The person muted the microphone, or unmuted it: no audio arrives meanwhile. A turn being heard
-	 * is dropped, and the muted time doesn't count towards ending a quiet conversation.
+	 * is dropped, and the muted time doesn't count towards ending a quiet conversation (until it has
+	 * been muted `MUTED_FACTOR` quiet spells).
 	 */
 	mute(on: boolean) {
+		this.lastAudioAt = this.now();
 		this.chain = this.chain.then(() => {
 			this.muted = on;
+			this.lastAudioAt = this.now();
 			if (on) {
 				this.detector.reset();
 				this.tentative = null;
@@ -600,8 +623,23 @@ export class VoiceEngine {
 
 	private checkIdle() {
 		const ms = this.config.idleCloseMs;
-		if (!ms || this.closed || this.busy || this.detector.active || this.waiting || this.muted) return;
-		if (this.now() - this.lastActivity >= ms) {
+		if (!ms || this.closed || this.ended) return;
+		const now = this.now();
+		// The goodbye was sent but the device never said it played (its playback stopped too).
+		if (this.byeClip && !this.byeDue && now - this.byeAt >= BYE_WAIT_MS) return this.endQuiet("the goodbye wasn't reported played");
+		const deaf = now - this.lastAudioAt;
+		if (this.muted) {
+			if (deaf >= ms * MUTED_FACTOR) this.endQuiet("muted");
+			return;
+		}
+		// No microphone audio: a turn being heard can't finish and a goodbye may never be heard. An
+		// answer in progress or an approval the person hasn't answered gets longer.
+		if (deaf >= ms) {
+			if ((!this.busy && !this.waiting) || deaf >= ms * DEAF_BUSY_FACTOR) this.endQuiet("no microphone audio");
+			return;
+		}
+		if (this.busy || this.detector.active || this.waiting) return;
+		if (now - this.lastActivity >= ms) {
 			this.lastActivity = Infinity; // once, until something happens again
 			void this.sayBye();
 		}
@@ -611,13 +649,11 @@ export class VoiceEngine {
 	private async sayBye() {
 		const clip = `l${++this.local.n}`;
 		this.byeClip = clip;
+		this.byeAt = this.now();
 		this.trace("bye", { step: "saying" });
 		const started = await this.speakLocal(BYE, "bye", clip);
 		// Unless something happened meanwhile (the person spoke), it ends without the goodbye.
-		if (!started && this.byeClip === clip && !this.closed) {
-			this.byeClip = null;
-			this.d.out({ type: "end", reason: "quiet" });
-		}
+		if (!started && this.byeClip === clip && !this.closed) this.endQuiet("the goodbye couldn't be said");
 	}
 
 	/** Tells the strip what's happening, when that changed. */
