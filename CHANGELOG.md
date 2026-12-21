@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.20.0 — 2026-12-21
 - The voice log records when you mute and unmute a conversation, so a conversation that went quiet shows whether it was muted.
 - A spoken conversation now ends when nobody is talking, even after your microphone stops reaching the Assistant (a hidden window, for instance). It used to stay open for hours when the audio stopped in the middle of something you were saying, or while the microphone was muted, or when the goodbye was never reported played. Now it ends after the quiet time you set (30 seconds by default) with no audio arriving, without saying goodbye; if it's still answering or waiting for you to allow a change, it waits four times as long. A muted conversation ends after ten times the quiet time.
 
