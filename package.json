@@ -15,9 +15,9 @@
     "voice:intents": "bun scripts/intent-train.ts"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.9.0",
-    "@earendil-works/pi-ai": "1.9.0",
-    "@earendil-works/pi-durable": "1.9.0",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
     "@toolbelt/sdk": "https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.33.0/toolbelt-sdk-0.33.0.tgz",
     "onnxruntime-node": "1.31.1"
   },
