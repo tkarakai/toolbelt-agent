@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fitContext, isLocal, substitution, type Config } from "./config";
 import { currentNotes, IDLE_SUMMARY_SHARE, mapsRead, NOTES_PROMPT, NOTES_TOKENS, pruneStaleReads, reserveTokens, stable, SUMMARY_PROMPT, SUMMARY_TOKENS, transcript } from "./context";
-import { ALREADY_READ, CHANGING, NO_STEPS_LEFT, outOfSteps, ranOut, ROLE, toolsForModel } from "./prompt";
+import { ALREADY_READ, CHANGING, CLAIMED, claimsChange, looksBack, NO_STEPS_LEFT, NOT_CHANGED, outOfSteps, ownsUp, PARTLY_DONE, ranOut, ROLE, STUCK, toolsForModel } from "./prompt";
 import { ASKED_FIRST, AskJudge, writtenBefore } from "./ask";
 import { fitMaps, MAP_WAIT_MS, mapId, MAPS_SHARE, mapsSection, shownMaps, startingPlugin, type PluginMap } from "./maps";
 import { McpClient, type McpTool, type McpTransport } from "./mcp";
@@ -58,8 +58,22 @@ type Chat = {
 	prompted: string;
 	/** The answer asked the person something and stopped there, its change unsent (`ask.ts`). */
 	asked: boolean;
-	/** The steps ran out: the model is answering once more, without tools, to say where things stand. */
+	/** The steps ran out, or the answer was stopped: the model is answering once more, without tools, to say where things stand. */
 	wrapping: boolean;
+	/** Words from ToolBelt added to the requests of the turn being run, and to those only (`outOfSteps`, `STUCK`). */
+	note: string | null;
+	/** The model's messages that called tools, while answering this prompt: after the first, what it writes beside a call is working talk. */
+	called: number;
+	/** What the answer has said to the person so far, while answering this prompt. */
+	said: string;
+	/** The answer was sent back once for saying it changed something it didn't (`CLAIMED`). */
+	rechecked: boolean;
+	/** Changes ToolBelt made in this chat, over all its prompts: what "that was done earlier" is held against. */
+	changed: number;
+	/** While the model answers `CLAIMED`: what it writes, kept back until it is known whether the person should hear it. Null otherwise. */
+	held: string | null;
+	/** The working talk last shown as such, while answering this prompt: the answer after all when it is the question the answer stopped at. */
+	aside: string;
 	/** Why the answer being written was stopped: another model answered. Nothing more of it is shown. */
 	substituted: string | null;
 	/** The size of the last request, in tokens (its usage): what an idle summary is decided on. */
@@ -160,6 +174,12 @@ export class ModelApiAgent {
 		chat.gaveUp = null;
 		chat.changes = 0;
 		chat.wrapping = false;
+		chat.note = null;
+		chat.called = 0;
+		chat.said = "";
+		chat.rechecked = false;
+		chat.held = null;
+		chat.aside = "";
 		chat.prompted = text;
 		chat.asked = false;
 		try {
@@ -172,18 +192,24 @@ export class ModelApiAgent {
 			const page = await chat.root.entries({ order: "descending" } as never, 50, undefined, context);
 			for (const e of (page.items as unknown as Entry[]).reverse()) this.entry(chat, e);
 			if (chat.substituted) throw new Error(chat.substituted);
-			// Stopped at its question: the question is the answer.
-			if (chat.asked) return "end_turn";
-			// Stopped for repeating a call: the person gets a plain answer instead of silence.
-			if (chat.gaveUp) {
-				report({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${chat.sentText ? "\n\n" : ""}${chat.gaveUp}` } });
+			// Stopped at its question: the question is the answer, also when it was written beside the
+			// change that waits and so shown as working talk.
+			if (chat.asked) {
+				this.say(chat, report, chat.aside);
 				return "end_turn";
 			}
-			if (settled.status === "done") return "end_turn";
+			// Stopped for repeating a call: the model says where things stand, in the person's words;
+			// when it can't, the person gets a plain answer instead of silence.
+			if (chat.gaveUp) return await this.wrapUp(chat, report, STUCK, chat.gaveUp);
+			if (settled.status === "done") {
+				// It says it changed something and changed nothing: it gets to make the change, once.
+				if (!chat.changes && !chat.rechecked && claimsChange(chat.said)) return await this.recheck(chat, report);
+				return "end_turn";
+			}
 			const reason = (settled as { reason?: { reason?: string; detail?: string } | string }).reason;
 			const why = typeof reason === "string" ? reason : reason?.reason;
 			if (why === "aborted") return "cancelled";
-			if (why === "turn_limit") return await this.wrapUp(chat, report);
+			if (why === "turn_limit") return await this.wrapUp(chat, report, outOfSteps(this.config.maxSteps), ranOut(chat.changes));
 			const live = await chat.harness.snapshot(LiveDoc, chat.root.id, context).catch(() => undefined);
 			const detail = live?.runFailure?.detail ?? (typeof reason === "object" ? reason?.detail : undefined);
 			throw new Error(this.explain(detail ?? why));
@@ -198,8 +224,10 @@ export class ModelApiAgent {
 	 * may be listening, not looking) hears where things stand and "yes" picks up from there. It gets
 	 * one round for it; when it calls a tool anyway or the request fails, the plugin says it instead.
 	 */
-	private async wrapUp(chat: Chat, report: (u: Update) => void): Promise<StopReason> {
+	private async wrapUp(chat: Chat, report: (u: Update) => void, note: string, otherwise: string): Promise<StopReason> {
 		chat.wrapping = true;
+		chat.note = note;
+		chat.gaveUp = null;
 		try {
 			await chat.root.configure({ maxTurns: 1 }, context);
 			const settled = await (await chat.root.submit({ type: "continue" }, context)).wait(context);
@@ -214,10 +242,64 @@ export class ModelApiAgent {
 			this.o.log?.(`couldn't say where things stand after the last step: ${(e as Error).message}`);
 		} finally {
 			chat.wrapping = false;
+			chat.note = null;
 			await chat.root.configure({ maxTurns: this.config.maxSteps }, context).catch(() => {});
 		}
-		report({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${chat.sentText ? "\n\n" : ""}${ranOut(chat.changes)}` } });
+		report({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `${chat.said ? "\n\n" : ""}${otherwise}` } });
 		return "end_turn";
+	}
+
+	/**
+	 * The answer says it added or changed something, and no change was made while answering: the
+	 * model is told so and goes on, with its tools, to make the change or to say what is true. Once
+	 * per message; whatever it answers then stands.
+	 */
+	private async recheck(chat: Chat, report: (u: Update) => void): Promise<StopReason> {
+		chat.rechecked = true;
+		this.o.log?.("an answer said it changed something without a change: asked to make it or to say so");
+		chat.held = "";
+		const kept = () => {
+			const text = (chat.held ?? "").trim();
+			chat.held = null;
+			return text;
+		};
+		try {
+			// As a message of its own: an answer that has ended isn't taken up again by "continue".
+			const settled = await (await chat.root.submit({ type: "input", content: CLAIMED }, context)).wait(context);
+			const page = await chat.root.entries({ order: "descending" } as never, 50, undefined, context);
+			for (const e of (page.items as unknown as Entry[]).reverse()) this.entry(chat, e);
+			if (chat.substituted) throw new Error(chat.substituted);
+			const reason = (settled as { reason?: { reason?: string } | string }).reason;
+			const why = typeof reason === "string" ? reason : reason?.reason;
+			// It asked the person something and stopped there: the question is the rest of the answer.
+			if (chat.asked) {
+				this.say(chat, report, kept() || chat.aside);
+				return "end_turn";
+			}
+			if (chat.gaveUp || why === "turn_limit") this.say(chat, report, kept());
+			if (chat.gaveUp) return await this.wrapUp(chat, report, STUCK, chat.gaveUp);
+			if (why === "aborted") return "cancelled";
+			if (why === "turn_limit") return await this.wrapUp(chat, report, outOfSteps(this.config.maxSteps), ranOut(chat.changes));
+		} catch (e) {
+			if (chat.substituted) throw e;
+			this.o.log?.(`couldn't check an answer that said it changed something: ${(e as Error).message}`);
+		}
+		const more = kept();
+		// It made the change, or says it didn't and what it needs: that is the rest of the answer.
+		if (chat.changes || (more && ownsUp(more))) this.say(chat, report, more);
+		// It only meant what an earlier message changed: the answer stands as it was, with nothing added.
+		else if (more && chat.changed && !(claimsChange(more) && !looksBack(more))) this.o.log?.("the answer meant an earlier change: left as it was");
+		// It says so again, or said nothing more, and nothing was changed: the person is told what is true.
+		else this.say(chat, report, NOT_CHANGED);
+		return "end_turn";
+	}
+
+	/** Adds a paragraph to the answer. */
+	private say(chat: Chat, report: (u: Update) => void, text: string) {
+		if (!text) return;
+		const more = `${chat.said && !/\n\s*$/.test(chat.said) ? "\n\n" : ""}${text}`;
+		report({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: more } });
+		chat.said += more;
 	}
 
 	/**
@@ -375,7 +457,7 @@ export class ModelApiAgent {
 			throw new Error(`Couldn't reach ToolBelt: ${(e as Error).message}`);
 		}
 		const tools = await mcp.tools();
-		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, failed: new Map<string, string>(), read: new Set<string>(), repeats: 0, gaveUp: null, changes: 0, prompted: "", asked: false, wrapping: false, substituted: null, tokens: 0, compacting: false, idling: null, mapped: tools.some((t) => t.name === "read_map"), maps: [], plugin: null, shown: undefined, restoring: !fresh } as unknown as Chat;
+		const chat = { id, mcp, report: null, sentText: "", sentThought: "", seen: new Set<number>(), calls: 0, failed: new Map<string, string>(), read: new Set<string>(), repeats: 0, gaveUp: null, changes: 0, prompted: "", asked: false, changed: 0, held: null, aside: "", wrapping: false, note: null, called: 0, said: "", rechecked: false, substituted: null, tokens: 0, compacting: false, idling: null, mapped: tools.some((t) => t.name === "read_map"), maps: [], plugin: null, shown: undefined, restoring: !fresh } as unknown as Chat;
 		// A new chat starts with the map of the plugin in view; a reopened one with the maps it had (`restore`).
 		if (fresh) await this.view(chat, plugin ?? startingPlugin(mcp.instructions, this.last()));
 		this.show(chat);
@@ -399,7 +481,7 @@ export class ModelApiAgent {
 					const pruned = pruneStaleReads(request.messages);
 					// The steps ran out: this request asks where things stand (`wrapUp`). At the end, so the
 					// server's cache of the conversation still serves it.
-					const messages = chat.wrapping ? [...pruned, { role: "user" as const, content: outOfSteps(this.config.maxSteps), timestamp: Date.now() }] : pruned;
+					const messages = chat.note ? [...pruned, { role: "user" as const, content: chat.note, timestamp: Date.now() }] : pruned;
 					return messages === request.messages ? undefined : { messages };
 				},
 				// A warm-up fork's request: the conversation as it stands, for one token.
@@ -508,18 +590,31 @@ export class ModelApiAgent {
 					rawOutput: r.text,
 				});
 				if (r.isError) {
+					// A batch that stopped part-way made its first steps: what was refused before may go
+					// through now (the thing a step named has been made), so it isn't answered from memory.
+					if (CHANGING.has(t.name) && PARTLY_DONE.test(r.text)) {
+						chat.read.clear();
+						chat.failed.clear();
+						chat.changes++;
+						chat.changed++;
+					}
 					chat.failed.set(key, r.text);
 					throw new Error(r.text);
 				}
 				if (CHANGING.has(t.name)) {
+					// What ToolBelt holds changed: a read shows something new, and a call it refused may now
+					// go through (the row it named didn't exist yet).
 					chat.read.clear();
+					chat.failed.clear();
 					chat.changes++;
+					chat.changed++;
 				}
 				else chat.read.add(key);
 				if (typeof input.plugin === "string") {
 					this.remember(input.plugin);
 					// A newer map than the one kept: the kept one follows it, from the next question on.
-					if (t.name === "read_map") this.learn(chat, input.plugin, r.text);
+					// A part of a map (its vocabulary alone) isn't the map: the kept one stays whole.
+					if (t.name === "read_map" && input.part === undefined) this.learn(chat, input.plugin, r.text);
 				}
 				return { output: [{ type: "text" as const, text: r.text }] };
 			},
@@ -668,7 +763,9 @@ export class ModelApiAgent {
 		this.check(chat, message?.responseModel);
 		const partial = message?.content;
 		if (!partial || chat.substituted) return;
-		this.stream(chat, textOf(partial), thoughtOf(partial));
+		// After the answer's first tool call, what the model writes is held until its message is
+		// whole: beside another call it is working talk, not the answer (`entry`).
+		this.stream(chat, chat.called ? "" : textOf(partial), thoughtOf(partial));
 	}
 
 	/** The size of the request an answer came from: what an idle summary is decided on, and what the plugin shows. */
@@ -689,7 +786,18 @@ export class ModelApiAgent {
 		for (const m of e.model ?? []) this.check(chat, (m as { responseModel?: string }).responseModel);
 		if (chat.substituted) return;
 		const content = (e.model ?? []).flatMap((m) => (Array.isArray(m.content) ? (m.content as Content[]) : []));
-		this.stream(chat, textOf(content), thoughtOf(content));
+		const text = textOf(content);
+		// What it wrote beside a tool call once the answer was under way ("the role takes a name, let
+		// me correct that") is its working talk: shown as such, and never read aloud as the answer.
+		// What it says before its first call ("I'll set that up") tells the person it has begun.
+		const calls = content.some((c) => c.type === "toolCall");
+		const working = (chat.called > 0 || chat.held !== null) && calls && text.startsWith(chat.sentText) && text.length > chat.sentText.length;
+		if (working) {
+			chat.aside = text.slice(chat.sentText.length).trim();
+			chat.report({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: text.slice(chat.sentText.length) } });
+			this.stream(chat, chat.sentText, thoughtOf(content));
+		} else this.stream(chat, text, thoughtOf(content));
+		if (calls) chat.called++;
 		chat.sentText = chat.sentThought = "";
 	}
 
@@ -699,8 +807,18 @@ export class ModelApiAgent {
 			chat.report?.({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: thought.slice(chat.sentThought.length) } });
 			chat.sentThought = thought;
 		}
-		if (text.startsWith(chat.sentText) && text.length > chat.sentText.length) {
-			chat.report?.({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: text.slice(chat.sentText.length) } });
+		if (chat.held !== null && text.startsWith(chat.sentText) && text.length > chat.sentText.length) {
+			// Kept back (`recheck`): shown as working talk, and said only if it turns out to be the answer.
+			const more = text.slice(chat.sentText.length);
+			chat.report?.({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: more } });
+			chat.held += `${!chat.sentText && chat.held ? "\n\n" : ""}${more}`;
+			chat.sentText = text;
+		} else if (text.startsWith(chat.sentText) && text.length > chat.sentText.length) {
+			// A new part of the answer after an earlier one, with nothing between them the chat shows: its own paragraph.
+			const apart = !chat.sentText && chat.said && !/\n\s*$/.test(chat.said) ? "\n\n" : "";
+			const more = `${apart}${text.slice(chat.sentText.length)}`;
+			chat.report?.({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: more } });
+			chat.said += more;
 			chat.sentText = text;
 		}
 	}
