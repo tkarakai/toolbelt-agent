@@ -13,7 +13,7 @@ function hasToolResult(body: any): boolean {
 	return /"role":"tool"|function_call_output|"tool_result"/.test(text);
 }
 
-export function fakeModelServer(o: { /** Over the chat API: the tool the model asks for (`read_screen` by default). */ tool?: string; /** Over the chat API: the tokens an answer says its request took. */ tokens?: number; answer?: string; fail?: number; delayMs?: number; noTools?: boolean; respondAs?: string; /** Over the chat API: ask for the tool this many times before answering. */ toolRounds?: number; /** Over the chat API: each call reads another plugin, so none repeats one. */ distinct?: boolean; /** Over the chat API, when the request says the steps ran out: answer (default), or call a tool anyway. */ wrap?: "answer" | "tools"; wrapAnswer?: string; /** Over the chat API: text the model writes in the message that asks for the tool. */ say?: string; /** The server has a decision model (d3-mini), answering `/systemone` with this choice. */ decision?: { choice: string; probabilities: Record<string, number> } } = {}) {
+export function fakeModelServer(o: { /** Over the chat API: `say` is written only once this many calls were answered. */ sayFrom?: number; /** Over the chat API: the tool the model asks for (`read_screen` by default). */ tool?: string; /** Over the chat API: the tokens an answer says its request took. */ tokens?: number; answer?: string; fail?: number; delayMs?: number; noTools?: boolean; respondAs?: string; /** Over the chat API: ask for the tool this many times before answering. */ toolRounds?: number; /** Over the chat API: each call reads another plugin, so none repeats one. */ distinct?: boolean; /** Over the chat API, when the request says the steps ran out: answer (default), or call a tool anyway. */ wrap?: "answer" | "tools"; wrapAnswer?: string; /** Over the chat API: text the model writes in the message that asks for the tool. */ say?: string; /** Over the chat API: what the model answers when told it said it changed something and didn't (`CLAIMED`). */ claimedAnswer?: string; /** The server has a decision model (d3-mini), answering `/systemone` with this choice. */ decision?: { choice: string; probabilities: Record<string, number> } } = {}) {
 	const seen: Seen[] = [];
 	const plain = o.answer ?? "You have 2 tasks due today.";
 	const server = Bun.serve({
@@ -39,8 +39,9 @@ export function fakeModelServer(o: { /** Over the chat API: the tool the model a
 			// per question (or `toolRounds` times), then the answer follows.
 			const asked = (body?.messages ?? []).findLastIndex((m: any) => m.role === "user");
 			const answeredNow = (body?.messages ?? []).slice(asked + 1).some((m: any) => m.role === "tool");
-			const done = wrapping ? o.wrap !== "tools" : o.noTools || !body?.tools?.length && url.pathname.endsWith("/chat/completions") || (o.toolRounds ? rounds >= o.toolRounds : o.tool ? answeredNow : hasToolResult(body));
-			const answer = wrapping ? (o.wrapAnswer ?? "I read 3 screens; 2 are left. Want me to carry on?") : plain;
+			const claimed = o.claimedAnswer !== undefined && /your answer says something was added or changed/.test(JSON.stringify((body?.messages ?? []).at(-1) ?? {}));
+			const done = wrapping ? o.wrap !== "tools" : claimed || o.noTools || !body?.tools?.length && url.pathname.endsWith("/chat/completions") || (o.toolRounds ? rounds >= o.toolRounds : o.tool ? answeredNow : hasToolResult(body));
+			const answer = wrapping ? (o.wrapAnswer ?? "I read 3 screens; 2 are left. Want me to carry on?") : claimed ? o.claimedAnswer! : plain;
 			const args = o.distinct ? `{"plugin":"ontrack-${rounds}"}` : '{"plugin":"ontrack"}';
 			if (url.pathname.endsWith("/chat/completions")) {
 				const base = { id: "c1", object: "chat.completion.chunk", created: 1, model: o.respondAs ?? body.model };
@@ -53,7 +54,7 @@ export function fakeModelServer(o: { /** Over the chat API: the tool the model a
 									{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: (o.tokens ?? 58) - 8, completion_tokens: 8, total_tokens: o.tokens ?? 58 } },
 								]
 							: [
-									...(o.say ? [{ ...base, choices: [{ index: 0, delta: { role: "assistant", content: o.say } }] }] : []),
+									...(o.say && rounds >= (o.sayFrom ?? 0) ? [{ ...base, choices: [{ index: 0, delta: { role: "assistant", content: o.say } }] }] : []),
 									{ ...base, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "t1", type: "function", function: { name: o.tool ?? "read_screen", arguments: "" } }] } }] },
 									{ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args } }] } }] },
 									{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 40, completion_tokens: 5, total_tokens: 45 } },

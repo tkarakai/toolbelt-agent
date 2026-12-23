@@ -7,7 +7,7 @@ import { piModel, requestDefaults, serverFetch } from "../src/model-api/models";
 import { ModelApiServer } from "../src/model-api/server";
 import { REPEATED, stable } from "../src/model-api/agent";
 import { ASKED_FIRST } from "../src/model-api/ask";
-import { ALREADY_READ, NO_STEPS_LEFT, outOfSteps, ranOut, ROLE, toolsForModel } from "../src/model-api/prompt";
+import { ALREADY_READ, CLAIMED, claimsChange, looksBack, NO_STEPS_LEFT, NOT_CHANGED, outOfSteps, ownsUp, PARTLY_DONE, ranOut, ROLE, STUCK, toolsForModel } from "../src/model-api/prompt";
 import { sweepUnusedSessions } from "../src/session";
 import { fakeMcp, fakeModelServer } from "./model-api-fakes";
 
@@ -241,9 +241,10 @@ describe("conversations", () => {
 		expect(calls).toHaveLength(2);
 	});
 
-	// A model made a refused call ten more times, to its step limit, and answered nothing.
-	test("an answer that keeps repeating a refused call is stopped and says what was in the way", async () => {
-		const fake = fakeModelServer({ toolRounds: 9 });
+	// A model made a refused call ten more times, to its step limit, and answered nothing. Then the
+	// person heard ToolBelt's refusal word for word; now the model says where things stand itself.
+	test("an answer that keeps repeating a refused call is stopped, and the model says what was in the way", async () => {
+		const fake = fakeModelServer({ toolRounds: 9, wrapAnswer: "I couldn't filter by project: there's no such filter. Tell me the label instead." });
 		cleanup.push(fake.stop);
 		const calls: { name: string; args: unknown }[] = [];
 		const refusal = 'This screen has no filter "Project [label:1]".';
@@ -254,8 +255,111 @@ describe("conversations", () => {
 		expect(calls).toHaveLength(1);
 		// The first call and three repeats, not nine.
 		expect(c.updates().filter((u) => u.sessionUpdate === "tool_call").length).toBeLessThanOrEqual(4);
+		// The request that asked it to say so: ToolBelt's words, for that request alone.
+		expect(JSON.stringify(fake.seen.at(-1)!.body.messages.at(-1))).toContain(STUCK.slice(0, 60));
+		const said = c.updates().filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => (u.content as { text: string }).text).join("");
+		expect(said).toBe("I couldn't filter by project: there's no such filter. Tell me the label instead.");
+	});
+
+	test("a model that can't say where it's stuck leaves the person with what ToolBelt said", async () => {
+		const fake = fakeModelServer({ toolRounds: 9, wrap: "tools" });
+		cleanup.push(fake.stop);
+		const calls: { name: string; args: unknown }[] = [];
+		const refusal = 'This screen has no filter "Project [label:1]".';
+		const c = client(env(fake.url, { [ENV.api]: "chat" }), calls, undefined, refusal);
+		await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		expect(await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Show my Finance tasks." }] })).toEqual({ stopReason: "end_turn" });
+		expect(calls).toHaveLength(1);
+		// The first call, three repeats and the one it made instead of answering: not nine.
+		expect(c.updates().filter((u) => u.sessionUpdate === "tool_call").length).toBeLessThanOrEqual(5);
 		const said = c.updates().filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => (u.content as { text: string }).text).join("");
 		expect(said).toContain(`I couldn't do that: ToolBelt refused what I tried, and I had nothing else to try. It said: ${refusal}`);
+	});
+
+	// A local model answered "I've added the Visa from Summit Bank to World." without calling a tool.
+	test("an answer that says it changed something, with no change made, is sent back once", async () => {
+		const fake = fakeModelServer({ noTools: true, answer: "I've added the card to World." });
+		cleanup.push(fake.stop);
+		const calls: { name: string; args: unknown }[] = [];
+		const c = client(env(fake.url, { [ENV.api]: "chat" }), calls);
+		await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		expect(await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "It's a Visa from Summit Bank." }] })).toEqual({ stopReason: "end_turn" });
+		// One more request, with ToolBelt's words as its last message; not a loop.
+		const requests = fake.seen.filter((x) => x.path === "/v1/chat/completions");
+		expect(requests).toHaveLength(2);
+		expect(JSON.stringify(requests[1]!.body.messages.at(-1))).toContain(CLAIMED.slice(0, 60));
+		// It said so again and changed nothing: the person hears what is true.
+		const said = c.updates().filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => (u.content as { text: string }).text).join("");
+		expect(said.endsWith(NOT_CHANGED)).toBe(true);
+	});
+
+	// The model, told so, said it hadn't and asked what it needed: the person hears that, once.
+	test("told it changed nothing, a model that says so and asks is heard", async () => {
+		const fake = fakeModelServer({ noTools: true, answer: "I've added the card to World.", claimedAnswer: "I haven't added it yet. Which bank issued it?" });
+		cleanup.push(fake.stop);
+		const c = client(env(fake.url, { [ENV.api]: "chat" }), []);
+		await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "I got a new card." }] });
+		const said = c.updates().filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => (u.content as { text: string }).text).join("");
+		expect(said).toBe("I've added the card to World.\n\nI haven't added it yet. Which bank issued it?");
+	});
+
+	// "Added. The card is in World with its limit." again after "No, that's all": the changes were earlier
+	// messages'. What the model says to ToolBelt about that isn't for the person to hear.
+	test("a summary of what earlier messages changed stands as it is", async () => {
+		const o: Parameters<typeof fakeModelServer>[0] = { tool: "change", answer: "Added. The card is in World.", claimedAnswer: "Nothing new to change. The card was saved earlier." };
+		const fake = fakeModelServer(o);
+		cleanup.push(fake.stop);
+		const calls: { name: string; args: unknown }[] = [];
+		const c = client(env(fake.url, { [ENV.api]: "chat" }), calls, undefined, undefined, ["change"]);
+		await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Add my Visa from Summit Bank." }] });
+		expect(calls).toHaveLength(1);
+		const before = c.updates().length;
+		o.noTools = true;
+		await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "No, that's all." }] });
+		const after = c.updates().slice(before);
+		expect(after.filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => (u.content as { text: string }).text).join("")).toBe("Added. The card is in World.");
+		// Shown as working talk, not said.
+		expect(after.filter((u) => u.sessionUpdate === "agent_thought_chunk").map((u) => (u.content as { text: string }).text).join("")).toContain("Nothing new to change.");
+		// With no change in the whole chat, the same words aren't believed.
+		const fresh = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		const start = c.updates().length;
+		await c.request("session/prompt", { sessionId: fresh.sessionId, prompt: [{ type: "text", text: "No, that's all." }] });
+		expect(c.updates().slice(start).filter((u) => u.sessionUpdate === "agent_message_chunk").map((u) => (u.content as { text: string }).text).join("").endsWith(NOT_CHANGED)).toBe(true);
+	});
+
+	test("an answer that claims no change isn't sent back", async () => {
+		const fake = fakeModelServer({ noTools: true, answer: "What's the card called, and which bank issued it?" });
+		cleanup.push(fake.stop);
+		const c = client(env(fake.url, { [ENV.api]: "chat" }), []);
+		await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+		const { sessionId } = await c.request("session/new", { cwd: "/tmp", mcpServers: MCP });
+		await c.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "I got a new credit card." }] });
+		expect(fake.seen.filter((x) => x.path === "/v1/chat/completions")).toHaveLength(1);
+	});
+
+	test("what counts as saying something was changed", () => {
+		for (const yes of ["I've added the Visa from Summit Bank to World.", "Done. The card is in.", "Added. The limit is eight thousand dollars.", "All set.", "I have updated the rent.", "The lease is now recorded with its rent."]) expect(claimsChange(yes)).toBe(true);
+		for (const no of ["What's the card called?", "I couldn't add it: World has no such kind.", "Want me to add the limit too?", "You have 2 tasks due today.", "Nothing was changed.", "I haven't added it yet. Which bank is it?", ""]) expect(claimsChange(no)).toBe(false);
+	});
+
+	// A refused batch was answered from memory though the batch between had made what it lacked.
+	test("ToolBelt's words for a batch that stopped part-way are known", () => {
+		expect(PARTLY_DONE.test("Step 1 ran and stays done (the person can revert it in ToolBelt's History): don't send it again, only step 2, corrected.")).toBe(true);
+		expect(PARTLY_DONE.test("Steps 1 to 4 ran and stay done (the person can revert them in ToolBelt's History)")).toBe(true);
+		expect(PARTLY_DONE.test("Step 2 of 2 couldn't be prepared, so nothing was asked and no step that changes your data ran")).toBe(false);
+	});
+
+	test("what a model says when told it changed nothing: owning up, or meaning an earlier change", () => {
+		for (const yes of ["I haven't added it yet. Which bank issued it?", "Sorry, that wasn't saved.", "What is the limit?"]) expect(ownsUp(yes)).toBe(true);
+		for (const no of ["Nothing new to change. The card was saved earlier.", "Done. The card is in World."]) expect(ownsUp(no)).toBe(false);
+		for (const yes of ["Nothing new to add. The card is already set up.", "That was done in the previous message.", "No changes were needed."]) expect(looksBack(yes)).toBe(true);
+		expect(looksBack("Done. I've added the card.")).toBe(false);
 	});
 
 	// A model read two rows in turns until its steps ran out, with no answer.
@@ -443,6 +547,16 @@ describe("stopping at a question", () => {
 		const judged = r.fake.seen.find((s) => s.path.endsWith("/systemone"))!;
 		expect(judged.body.state).toContain("Delete the cookie task.");
 		expect(judged.body.state).toContain("Should they go too, or stay?");
+	});
+
+	// Qwen opened a task's Delete dialog, then asked about its subtasks beside the call that filled it:
+	// the question was shown as working talk and the person got an empty answer.
+	test("a question written beside a later call, which then waits, is the answer", async () => {
+		const r = await ask({ say: "It has 4 subtasks. Should they go too, or stay?", sayFrom: 1, toolRounds: 2, decision: sure, answer: "Deleted it and its subtasks." });
+		expect(r.reply).toEqual({ stopReason: "end_turn" });
+		expect(r.calls.filter((c) => c.name === "change")).toHaveLength(1);
+		expect(r.failed).toEqual([ASKED_FIRST]);
+		expect(r.said).toBe("It has 4 subtasks. Should they go too, or stay?");
 	});
 
 	test("a change after text that asks nothing is sent", async () => {

@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- **The Direct agent says what it can't do, and what would work instead.** Asked to look something up on the web, read a file or text you, it says so in a sentence and offers what it can do: you read it the detail and it records it, or it sets a reminder and says that it is a reminder and not a text. It no longer fills in a number or a date you didn't give, and it says what a row holds only after reading it.
+- **It can ask for the details of what you just added.** A plugin can now tell an assistant what to ask after a change (World does: a card's limit, due day and rate), and the Direct agent ends with that one question where it used to end with what changed. It needs ToolBelt 0.55.0 and a plugin that says so.
+- **When it gets stuck, it tells you where things stand.** A local model that repeats a refused change used to be stopped with ToolBelt's refusal read out as it was. It now says in its own words what it did, what is in the way and what you can say instead.
+- **"I've added it" is checked.** A local model sometimes says it added or changed something without doing it. When an answer says so and nothing was changed, the Direct agent sends it back once to make the change or to say what is true; if it still changed nothing, you are told that nothing was changed.
+- What a local model writes while it corrects a refused change ("the role takes a name, let me fix that") is no longer read aloud as part of the answer: it shows as its working, like its thinking.
+- A change refused for naming something that wasn't there yet is tried again once a change in between has made that thing. Before, the Direct agent answered the second try from memory, with the first refusal.
 
 ## 0.20.0 — 2026-12-21
 - The voice log records when you mute and unmute a conversation, so a conversation that went quiet shows whether it was muted.

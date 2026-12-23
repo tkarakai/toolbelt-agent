@@ -164,8 +164,14 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
     to check a change, a row named by the
     person's words and not by a remembered id, ask when words fit several rows; what else the
     tools do in one call is ToolBelt's to say, in its instructions. A ToolBelt that doesn't take
-    a row by its title refuses the words with the row's ids, which costs one call) and how to answer (one to three sentences,
-    the result first). ToolBelt's instructions follow. The first message carries no preamble
+    a row by its title refuses the words with the row's ids, which costs one call), what it can't
+    do and what to say then (nothing outside ToolBelt: no web, files, mail or texts, so it says so
+    and what would work, and does the nearest thing ToolBelt has, named as what it is; nothing the
+    person didn't say or a screen didn't show, and nothing about a row it hasn't read; more than
+    it can record surely in one message is recorded in part, with what is left asked for one
+    piece at a time; a name or number it didn't catch is asked for again) and how to answer (one to three sentences,
+    the result first; a question at the end only when it needs the answer or ToolBelt's
+    instructions or a plugin's map call for one; "added" or "changed" only once the call came back done). ToolBelt's instructions follow. The first message carries no preamble
     (`introFor`). The wording is for a local model, which reads some 350 tokens a second and
     writes some 30: an answer's time is the words it writes and the number of its requests.
   - The model's tools are ToolBelt's without the parameters it has no use for (`toolsForModel`:
@@ -197,7 +203,9 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
   call ToolBelt refused is remembered by tool and arguments (`stable`: key order doesn't matter).
   The same call again isn't sent: it fails at once with the first message and `REPEATED`, which
   tells the model to change what the message names or say what's in the way. Small models repeat
-  a refused call word for word, and each one is a wait. The next prompt starts over.
+  a refused call word for word, and each one is a wait. The next prompt starts over, and so does
+  a change that went through or a batch that stopped part-way (`PARTLY_DONE`, ToolBelt's "ran and
+  stays done"): what was refused for naming something that wasn't there may go through now.
 - **A read isn't repeated** (`Chat.read`, `ALREADY_READ`): a read-only call made again with the
   same arguments, while one prompt is answered and nothing was changed since, isn't sent: it
   fails with `ALREADY_READ`, which tells the model to use the result it has. A change
@@ -206,8 +214,25 @@ own Bun process that speaks ACP like any other agent. It's the agents list's **D
 - **An answer that keeps repeating is stopped** (`repeated`, `MAX_REPEATS`): past two calls that
   weren't sent (a failed call again, or a read again), the model isn't going to change course: it
   repeats to its step limit, each call a wait, and then answers nothing. The run is aborted and
-  the person gets one sentence instead (`Chat.gaveUp`): what ToolBelt refused, in its words, or
-  that the answer got stuck. The prompt ends as `end_turn`.
+  the model answers once more without tools (`wrapUp` with `STUCK`, as when the steps run out):
+  what it did, what ToolBelt refused and what the person can say or do instead, in words for
+  them. When it can't, the person gets one sentence (`Chat.gaveUp`): what ToolBelt refused, in
+  its words, or that the answer got stuck. The prompt ends as `end_turn`.
+- **What it writes beside a tool call is working talk** (`entry`): after its first call of a
+  prompt, text in a message that also calls a tool ("the role takes a name, let me correct
+  that") is reported as a thought, so it is shown as such and not read aloud. What it says before
+  its first call ("I'll set that up") is part of the answer. One exception: when that text is the
+  question the answer stops at (the change beside it waits for the person's answer, `Chat.asked`),
+  it is the answer, and is said (`Chat.aside`).
+- **An answer that says it changed something, and didn't, is sent back once** (`recheck`,
+  `claimsChange`, `CLAIMED`): a small model says "I've added the card" for what it meant to do.
+  When an answer claims a change and none was made while answering, the model gets `CLAIMED` as
+  a message of ToolBelt's and goes on with its tools. What it writes then is kept back
+  (`Chat.held`, shown as a thought) until the outcome is known: if it made the change, or says
+  it didn't and asks for what it needs (`ownsUp`), that is the rest of the answer; if it only
+  meant what an earlier message of the chat changed (`Chat.changed`, `looksBack`), the answer
+  stands as it was; if it claims again, says nothing, or the chat never changed anything, the
+  person is told `NOT_CHANGED`.
 - **An answer stops at its question** (`ask.ts`; `asks` and `written` in `agent.ts`). A small
   model with thinking off writes a question ("Should its subtasks go too, or stay?") and then makes
   the change anyway in the same answer. Before a change call (`CHANGING`) runs, the text the answer
