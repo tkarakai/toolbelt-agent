@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.21.0 — 2026-12-23
 - **The Direct agent says what it can't do, and what would work instead.** Asked to look something up on the web, read a file or text you, it says so in a sentence and offers what it can do: you read it the detail and it records it, or it sets a reminder and says that it is a reminder and not a text. It no longer fills in a number or a date you didn't give, and it says what a row holds only after reading it.
 - **It can ask for the details of what you just added.** A plugin can now tell an assistant what to ask after a change (World does: a card's limit, due day and rate), and the Direct agent ends with that one question where it used to end with what changed. It needs ToolBelt 0.55.0 and a plugin that says so.
 - **When it gets stuck, it tells you where things stand.** A local model that repeats a refused change used to be stopped with ToolBelt's refusal read out as it was. It now says in its own words what it did, what is in the way and what you can say instead.
