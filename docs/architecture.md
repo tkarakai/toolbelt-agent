@@ -625,6 +625,37 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     the enrolled one, threshold 0.5 (0.2 under 1.5 s of speech, a short continuation scored with
     the turn it continues; 0.4 for speech that began over the voice, `speakerOver`, since its echo
     pulls the person's score down); "stop" works for anyone.
+    `SpeakerEncoder.sounds` reads one of the model's inner layers, a 512-number vector per 20 ms
+    that still follows the sounds being said. The shipped file has no such output: `extraOutput`
+    adds it as the model loads, by the 44 bytes after the file's own that name the layer (an ONNX
+    file is a protobuf message, and two in a row read as one merged), so the pinned hash and the
+    voiceprint stay as they were.
+  - `wake.ts`: the call word, matched by its sounds in the person's own recordings, never by
+    spelling. It uses no model of its own: the speaker model's `sounds`, weighed against how they
+    usually are in ordinary speech (`wake-ordinary.json`: averages over 24 Mac voices in 20
+    languages, made by `scripts/wake-ordinary.ts`, `bun run voice:wake`).
+    - `fit` lines a recording up with the audio by dynamic time warping, up to twice as fast. The
+      score is the mean distance over the worst-matching 0.2 s, not over the whole phrase: one wrong
+      syllable is enough to refuse. Of the three recordings that fit best the middle one counts.
+    - `WakeRecorder` takes four recordings, each a stretch of speech ended by 0.5 s of quiet,
+      0.4–1.5 s long and like the ones before (`samePhrase`); when the second and third agree
+      and the first doesn't, the first goes.
+    - `WakeWord.cutoff` is `REACH` for the sensitivity (0.35, 0.4 or 0.45) plus half the
+      recordings' average distance from each other (at most 0.17).
+    - `WakeDetector` runs Silero on everything and, only while someone speaks, compares the last
+      2 s every 240 ms (about a tenth of a core then, next to nothing in quiet; the model runs on one thread,
+      since a second one doubles the work for a third less time). It tells of a `call`, of the
+      phrase in another voice (`not-me`, with `onlyMe`), and of each stretch of speech that wasn't
+      it (`other`, with the closest it came).
+    - The voice check compares the phrase with the four recordings' own voiceprints (average
+      likeness at least `WAKE_VOICE`, 0.4). The voiceprint of the read sentences isn't used: 0.6 s
+      of speech is too little to compare with other words, but not with the same ones.
+    - On synthetic speech (24 phrases and voices in 17 languages, echo, noise down to 10 dB,
+      streamed through these classes) normal caught 93% of 576 calls; none of 288 clips of ordinary
+      speech woke it, and one of 175 of other people saying the phrase passed the voice check, which refused
+      3% of the person's own calls. Names that sound alike are its weak spot: "hey bunny", "hey
+      daddy" and the like woke "hey buddy" in 36 of 48, other phrases' lookalikes in 2 of 80. It hasn't been
+      measured on real voices.
   - `speech.ts`: speech-to-text (`/audio/transcriptions`) and streamed text-to-speech
     (`/audio/speech`, a WAV header then PCM) on Direct's model server's address and key. The
     speed setting goes to models that take `speed` (`takesSpeed`: Kokoro); for others `speak`
@@ -772,10 +803,21 @@ microphone and the speaker on each screen; the plugin owns the conversation.
 - **Enrollment** uses the `enroll` composer (`voice.only`) on the "Only answer me" page: three
   sentences of at least 1.5 s each (`ENROLL_SENTENCES`), then the centroid is saved as
   `voice/voiceprint.json` (mode 600) and `onlyMe` is turned on.
+- **The call word's page** (`src/callword.ts`, `voice-wake`; experimental) has the `wake` composer.
+  Its microphone goes to `wake.ts` and nowhere else: no speech-to-text, no agent. Without a saved
+  phrase, or after Record again (`voice-wake-again`), it records; then the same open microphone
+  tries it, listing the last four verdicts with their scores, and form `voice-wake` (`wake`:
+  `strict`, `normal`, `relaxed`) counts from the next check. The saved phrase stays until its replacement is
+  complete. The microphone closes after two minutes without speech, or on leaving the page. The
+  recordings are saved as `voice/wake.json`. A phrase and sentences that don't sound like one
+  person (likeness under 0.3) are pointed out after recording either; Forget on "Only answer me"
+  removes the phrase's voiceprints and keeps its sounds. It only records and tries: nothing listens
+  for the call word outside this page yet. Logged: `wake-start` (what for, the cutoff and what it's made of),
+  `wake-record`, `wake-heard` (each verdict and its scores), `wake-voice`, `wake-forget`, `wake-end`.
 - **The window**: the chat composer gets `voice` when voice is on and ToolBelt offers `ui.voice`;
   the agents list gets a Voice row (`voice-settings`) opening the Voice settings page (form `voice`:
   `on`, `stt`, `tts`, `voice`, `speed`, `longWait`, `idle`, `show`; the "Only answer me" card with `voice-enroll`,
-  `voice-forget` and form `voice-only`). The server's speech models are listed when the page opens
+  `voice-forget` and form `voice-only`; the "Call word" card with `voice-wake` and `voice-wake-forget`). The server's speech models are listed when the page opens
   (`/models/status` on oMLX, else names) and with `voice-models`. For Kokoro the Voice choice lists
   only the voices graded C+ or better, best first, each with accent, gender, grade and what stands
   out (`src/voice/voices.ts`); for VibeVoice (`en-Emma_woman`) each voice by name with its
@@ -804,9 +846,10 @@ tried again next start. The first version's file loads as one active agent (a cu
 `custom:1`). Unknown agents, malformed ids and results for missing agents are dropped.
 `threads/` holds saved chats (above); `workspace/` is the agents' working folder; `model-api/`
 holds the Direct agent's chats; `voice/voiceprint.json` the voiceprint (512 numbers, no audio);
+`voice/wake.json` the call word (its four recordings as the model's numbers and voiceprints, no audio);
 `voice/log.jsonl` the voice log (the last 14 days of spoken conversations: words, decisions and timings) and, when switched on, `voice/audio/` (their microphone audio).
 `modelApi.keepLoaded` (`"on"` or `""`), `voice` (`on`, `stt`, `tts`, `voice`, `longWait`, `idle`,
-`onlyMe`) and `ongoing`, and a saved chat's `ongoing` and `notes` (and its `<id>.parts.jsonl`
+`onlyMe`, `wake`) and `ongoing`, and a saved chat's `ongoing` and `notes` (and its `<id>.parts.jsonl`
 archive), were added within schema 1;
 older versions ignore them (and show the ongoing conversation as a saved chat). Keychain items (Toolbelt's, per plugin): `model-api/key` and
 `agents/<id>/env/<NAME>`; removing the plugin with its data deletes them.
@@ -823,6 +866,8 @@ mode through the SDK's `fakeHost`: every page renders with declared ids only, re
 declared before they show, and events return results. `test/voice-engine.test.ts` runs the voice
 engine with stand-in models (answering, fillers, barge-in with what was heard, joined turns, the
 tool acknowledgement, approval waits, the voice check and "That was me", the end after quiet);
+`test/voice-wake.test.ts` and `test/callword.test.ts` check the call word on made-up sounds, and once with
+the real models on a Hungarian phrase spoken by a Mac voice (`voice-fixtures/wake-*.wav`);
 `test/voice-decide.test.ts` checks the turn policy with stand-in classifier results, and
 `test/voice-intent.test.ts` runs the real classifier on held-out turns (`voice-intent-eval.ts`:
 `EVAL`, and `CONFIRM`, written after the thresholds were set), each with its moment and what the
