@@ -3,6 +3,7 @@
 // the window from its gear button (and open by themselves on first run).
 import type { Action, ActionDeclaration, ComposerVoice, Field, FormDeclaration, Message, Meter, Node, Suggestion } from "@toolbelt/sdk";
 import type { AgentKind } from "./agents";
+import { WAKE_COMPOSER, WAKE_LIKENESS, WAKE_TIMES, type CallWordView, type Heard } from "./callword";
 import { connection, connections, type Connection, type Draft } from "./connections";
 import { API_NAMES, autoApi, destination, isLocal, preset, PRESETS, sameModel, type Preset } from "./model-api/config";
 import { IDLE_SUMMARY_SHARE, reserveTokens } from "./model-api/context";
@@ -67,6 +68,9 @@ const EFFECTS: Record<string, ActionDeclaration> = {
 	"voice-record": { effect: "view" },
 	"voice-models": { effect: "external", describe: "Lists the model server's speech models" },
 	"voice-forget": { effect: "destructive", describe: "Deletes your voiceprint" },
+	"voice-wake": { effect: "view" },
+	"voice-wake-again": { effect: "view" },
+	"voice-wake-forget": { effect: "destructive", describe: "Deletes the recorded call word" },
 	"voice-tuning-reset": { effect: "write", describe: "Puts the advanced voice timings and phrases back to their defaults" },
 };
 
@@ -85,6 +89,7 @@ export const FORMS: Record<string, FormDeclaration> = {
 	"model-api-advanced": { effect: "view" },
 	voice: { effect: "write" },
 	"voice-only": { effect: "write" },
+	"voice-wake": { effect: "write" },
 	"voice-phrases": { effect: "write" },
 	...Object.fromEntries(GROUPS.map((g) => [`voice-tuning-${g.id}`, { effect: "write" as const }])),
 };
@@ -99,7 +104,7 @@ export type TestResult = { state: "running"; use?: boolean } | { state: "ok"; te
 export type ModelList = { state: "loading" } | { state: "ok"; list: { id: string; context?: number }[] } | { state: "failed"; text: string };
 
 /** What the window shows: the chat (or ask bar), saved chats, the list of agents, or one agent's setup. */
-export type Page = { view: "chat" } | { view: "history" } | { view: "notes" } | { view: "agents" } | { view: "agent"; id: ConnectionId } | { view: "voice" } | { view: "voice-enroll" };
+export type Page = { view: "chat" } | { view: "history" } | { view: "notes" } | { view: "agents" } | { view: "agent"; id: ConnectionId } | { view: "voice" } | { view: "voice-enroll" } | { view: "voice-wake" };
 
 /** The Model API server's speech models and the chosen model's voices, for the voice settings. */
 export type SpeechModels = { state: "loading" } | { state: "ok"; stt: string[]; tts: string[]; voices: string[] } | { state: "failed"; text: string };
@@ -112,6 +117,8 @@ export type VoiceView = {
 	hasVoiceprint: boolean;
 	/** The enrollment composer's voice, and which sentence it's on (null: not recording). */
 	enroll: { composer: ComposerVoice; step: number | null };
+	/** The call word: whether one is saved, and its page's microphone. */
+	wake: CallWordView & { composer: ComposerVoice };
 };
 
 export type ViewState = {
@@ -180,6 +187,7 @@ const ACTIONS = {
 export function floating(s: ViewState): Node {
 	if (s.page.view === "voice" && s.voice) return voiceView(s, s.voice);
 	if (s.page.view === "voice-enroll" && s.voice) return enrollView(s.voice);
+	if (s.page.view === "voice-wake" && s.voice) return wakeView(s.settings.voice, s.voice);
 	if (s.page.view === "agent") {
 		const c = connection(s.settings, s.page.id, s.drafts);
 		if (c) return agentView(s, c);
@@ -717,6 +725,8 @@ function startText(s: ViewState, id: ConnectionId): Node {
 	return { type: "text", text: t.text + when, tone: "danger" };
 }
 
+const FORGET_WAKE: Action = { id: "voice-wake-forget", label: "Forget", icon: "trash", tone: "destructive", confirm: "Delete your call word?" };
+
 /** Voice settings: on or off, the speech models and voice, pauses, the quiet spell, and only answering you. */
 function voiceView(s: ViewState, v: VoiceView): Node {
 	const vs = s.settings.voice;
@@ -771,8 +781,18 @@ function voiceView(s: ViewState, v: VoiceView): Node {
 		id: "only-me",
 		title: "Only answer me",
 		description: v.hasVoiceprint ? "A voiceprint of your voice (512 numbers, no audio) is on this Mac. Other voices, and its own echo, get no answer; anyone can still say “stop”." : "Record three sentences so the assistant answers only your voice, not other people or the TV.",
-		actions: [{ id: "voice-enroll", label: v.hasVoiceprint ? "Record again" : "Record my voice", icon: "mic" }, ...(v.hasVoiceprint ? [{ id: "voice-forget", label: "Forget", icon: "trash", tone: "destructive" as const, confirm: "Delete your voiceprint? The assistant answers any voice again." }] : [])],
+		actions: [{ id: "voice-enroll", label: v.hasVoiceprint ? "Record again" : "Record my voice", icon: "mic" }, ...(v.hasVoiceprint ? [{ id: "voice-forget", label: "Forget", icon: "trash", tone: "destructive" as const, confirm: "Delete your voiceprint? The assistant answers any voice again. Your call word stays, but not whose voice it is." }] : [])],
 		children: v.hasVoiceprint ? [{ type: "form", id: "voice-only", fields: [{ type: "switch", id: "onlyMe", label: "Only answer my voice", value: vs.onlyMe }] }] : [],
+	});
+	children.push({
+		type: "card",
+		id: "call-word",
+		title: "Call word (experimental)",
+		description: v.wake.saved
+			? "Your call word is on this Mac as numbers, not audio. For now you can only try how well it's recognized: calling the assistant with it comes in a later version."
+			: "Record a name to call the assistant by, in any language: it goes by the sound, not the spelling. For now you can only try how well it's recognized: calling the assistant with it comes in a later version.",
+		actions: [{ id: "voice-wake", label: v.wake.saved ? "Try it" : "Record a call word", icon: "mic" }, ...(v.wake.saved ? [FORGET_WAKE] : [])],
+		children: [],
 	});
 	children.push(advancedCard(vs));
 	return { type: "floating", mode: "panel", subtitle: "Voice settings", actions: [ACTIONS.back, { id: "voice-models", label: "List the server's models again", icon: "refresh-cw" }], children };
@@ -845,5 +865,60 @@ function enrollView(v: VoiceView): Node {
 			{ type: "markdown", text: `> ${ENROLL_SENTENCES[n]}` },
 			{ type: "composer", id: ENROLL_COMPOSER, single: true, placeholder: "Tap the microphone to start", action: { id: "voice-record", label: "Record" }, voice: v.enroll.composer },
 		],
+	};
+}
+
+/** One thing heard while trying the call word, with the scores that decided it. */
+function heardItem(h: Heard, i: number): Extract<Node, { type: "list" }>["items"][number] {
+	const close = h.kind === "other" && h.score <= h.cutoff * 1.15;
+	const scores = [`distance ${h.score.toFixed(2)} of ${h.cutoff.toFixed(2)}`, ...(h.voice ? [`voice ${h.voice.score.toFixed(2)}`] : [])].join(" · ");
+	const [title, icon, color, label] =
+		h.kind === "call" ? (["Your call word", "check", "success", "Would wake"] as const) : h.kind === "not-me" ? (["Your call word, but not your voice", "user-x", "warning", "Ignored"] as const) : close ? (["Close, but not your call word", "circle-minus", "warning", "Ignored"] as const) : (["Something else", "circle-minus", "muted", "Ignored"] as const);
+	return { id: `${h.at}-${i}`, title, icon, subtitle: scores, dot: { color, label }, metaAt: h.at };
+}
+
+/** The call word's page: say it four times, then try it on the same open microphone. */
+function wakeView(vs: VoiceSettings, v: VoiceView): Node {
+	const w = v.wake;
+	const recording = w.doing === "recording" || (!w.doing && (!w.saved || w.again));
+	const children: Node[] = [];
+	if (recording) {
+		children.push({ type: "text", tone: "muted", text: `Say what you want to call the assistant, ${WAKE_TIMES} times, with a short pause after each. Say it as you would across the room. “Hey” and an unusual name works best: names that sound alike, such as “buddy” and “bunny”, are hard to tell apart.` });
+		if (w.doing) children.push({ type: "progress", label: `${w.count} of ${WAKE_TIMES} recorded`, value: w.count / WAKE_TIMES });
+		if (w.again) children.push({ type: "text", tone: "muted", text: "Your saved call word stays until the new one is complete." });
+	} else {
+		children.push({ type: "text", tone: "muted", text: w.doing ? "Say it alone, mid-sentence and from across the room. Say names like it too, and let the TV talk." : "Tap the microphone to try it. Nothing you say is written down or sent anywhere." });
+		if (vs.onlyMe && v.hasVoiceprint) children.push({ type: "text", tone: "muted", text: "“Only answer me” is on, so it must be your voice too." });
+	}
+	if (w.note) children.push({ type: "text", tone: w.note.tone, text: w.note.text });
+	if (!recording) {
+		if (w.heard.length) children.push({ type: "text", text: w.calls === 1 ? "Heard your call word once" : `Heard your call word ${w.calls} times`, tone: w.calls ? "success" : "muted" }, { type: "list", id: "wake-heard", items: w.heard.map(heardItem) });
+		children.push({
+			type: "form",
+			id: "voice-wake",
+			fields: [
+				{
+					type: "select",
+					id: "wake",
+					label: "Sensitivity",
+					value: vs.wake,
+					options: [
+						{ value: "strict", label: "Strict" },
+						{ value: "normal", label: "Normal" },
+						{ value: "relaxed", label: "Relaxed" },
+					],
+					description: `Strict wakes less on names that sound alike; Relaxed misses fewer calls. It takes effect at once, so change it while you try. Distance is how far what you said was from your recordings, and the most that wakes it. Voice is how much it sounded like you: “Only answer me” needs ${WAKE_LIKENESS.toFixed(2)}.`,
+				},
+			],
+		});
+	}
+	// Last, so ToolBelt keeps it at the bottom of the window while the list grows.
+	children.push({ type: "composer", id: WAKE_COMPOSER, single: true, placeholder: recording ? "Tap the microphone to start" : "Tap the microphone to try it", action: { id: "voice-record", label: recording ? "Record" : "Try it" }, voice: w.composer });
+	return {
+		type: "floating",
+		mode: "panel",
+		subtitle: "Call word",
+		actions: [{ id: "voice-settings", label: "Back to voice settings", icon: "arrow-left" }, ...(w.saved && !recording ? [{ id: "voice-wake-again", label: "Record again", icon: "rotate-ccw" }, FORGET_WAKE] : [])],
+		children,
 	};
 }

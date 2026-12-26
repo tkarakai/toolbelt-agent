@@ -2,7 +2,7 @@
 // engine (src/voice/) and the engine to the conversation. A spoken turn is asked like a typed one
 // (it lands in the same chat, saved the same way), and the answer is spoken as it streams in.
 // Enrollment ("Only answer me") records three sentences on its own composer and keeps the
-// voiceprint, 512 numbers and no audio, in the plugin's data.
+// voiceprint, 512 numbers and no audio, in the plugin's data. The call word's page is callword.ts.
 //
 // The engine and its models load only when someone starts talking, so a person who never turns
 // voice on pays nothing but the download.
@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { ComposerVoice, Context, VoicePlayed, VoiceStart, VoiceStopReason } from "@toolbelt/sdk";
 import type { SessionUpdate } from "./acp";
+import { CallWord, loadCallWord, WAKE_COMPOSER } from "./callword";
 import type { AgentSession } from "./session";
 import type { VoiceSettings } from "./settings";
 import { engineConfig } from "./voice/tuning";
@@ -107,8 +108,26 @@ export class Talk {
 	private noteTimer: ReturnType<typeof setTimeout> | null = null;
 	private noteTurn: number | null = null;
 	private told = new Set<string>();
+	/** Recording and trying the call word (its own page). */
+	readonly callWord: CallWord;
+	private callWordParts: ReturnType<typeof loadCallWord> | null = null;
 
-	constructor(private readonly o: TalkOptions) {}
+	constructor(private readonly o: TalkOptions) {
+		this.callWord = new CallWord({
+			dir: o.dir,
+			settings: o.settings,
+			hasVoiceprint: () => this.hasVoiceprint,
+			voiceprint: async () => (await import("./voice/speaker")).loadVoiceprint(o.dir)?.v ?? null,
+			load: () => {
+				this.callWordParts ??= this.runtime().then(loadCallWord);
+				this.callWordParts.catch(() => (this.callWordParts = null));
+				return this.callWordParts;
+			},
+			changed: o.changed,
+			...(o.log ? { log: o.log } : {}),
+			...(o.record ? { record: o.record } : {}),
+		});
+	}
 
 	/** The voice is answering: thinking, speaking or waiting for the person (the agent isn't idle). */
 	get speaking() {
@@ -182,6 +201,7 @@ export class Talk {
 	async forget() {
 		const l = await this.load().catch(() => null);
 		if (l) l.speaker.deleteVoiceprint(this.o.dir);
+		await this.callWord.forgetVoice().catch((e: Error) => this.o.log?.(`call word: ${e.message}`));
 		this.live?.engine?.setVoiceprint(null);
 		this.o.saveVoice({ ...this.o.settings(), onlyMe: false });
 	}
@@ -191,13 +211,19 @@ export class Talk {
 		this.live?.engine?.close();
 		this.live = null;
 		this.enrolling = null;
+		this.callWord.close();
+	}
+
+	/** onnxruntime and where the models are; the models themselves load as they're needed. */
+	private async runtime() {
+		const runtime = await import("./voice/runtime");
+		const pkg = join(this.o.payload, "onnxruntime-node");
+		await runtime.loadRuntime({ models: join(this.o.payload, "models"), ...(existsSync(pkg) ? { onnxruntime: pkg } : {}) });
 	}
 
 	private load(): Promise<Loaded> {
 		this.loaded ??= (async () => {
-			const runtime = await import("./voice/runtime");
-			const pkg = join(this.o.payload, "onnxruntime-node");
-			await runtime.loadRuntime({ models: join(this.o.payload, "models"), ...(existsSync(pkg) ? { onnxruntime: pkg } : {}) });
+			await this.runtime();
 			const [engine, turn, speaker, speech, controller] = await Promise.all([import("./voice/engine"), import("./voice/turn"), import("./voice/speaker"), import("./voice/speech"), import("./voice/controller")]);
 			const smart = await turn.SmartTurn.load();
 			const encoder = await speaker.SpeakerEncoder.load().catch((e) => (this.o.log?.(`voice: no speaker model (${(e as Error).message})`), null));
@@ -212,6 +238,7 @@ export class Talk {
 	private async start(start: VoiceStart, ctx: Context) {
 		this.ctx = ctx;
 		if (start.composer === ENROLL_COMPOSER) return this.startEnrolling(start.session, ctx);
+		if (start.composer === WAKE_COMPOSER) return this.callWord.start(start.session, ctx);
 		this.live?.engine?.close();
 		const live: Live = { session: start.session, engine: null, pending: [], failed: false, turns: 0, mic: { last: 0, chunks: 0, late: 0, maxGapMs: 0 }, clips: new PlaybackClock() };
 		this.live = live;
@@ -283,6 +310,7 @@ export class Talk {
 
 	private audio(session: string, pcm: Int16Array) {
 		if (this.enrolling?.session === session) return this.enrollAudio(pcm);
+		if (this.callWord.owns(session)) return void this.callWord.audio(pcm);
 		const live = this.live;
 		if (live?.session !== session || live.failed) return;
 		// Chunks come evenly from the microphone: one that arrives late was held up on the way.
@@ -306,6 +334,7 @@ export class Talk {
 			this.o.changed();
 			return;
 		}
+		if (this.callWord.owns(session)) return this.callWord.stopped(session, reason);
 		if (this.live?.session !== session) return;
 		this.o.log?.(`voice: session ended (${reason})`);
 		this.o.record?.({ e: "end", session, reason, turns: this.live.turns });
@@ -508,6 +537,8 @@ export class Talk {
 			this.live?.engine?.setVoiceprint(Float32Array.from(vp.vector));
 			this.o.saveVoice({ ...this.o.settings(), onlyMe: true });
 			ctx.toast(vp.selfSimilarity < 0.6 ? "Your voice is saved, but the three sentences sounded quite different. Record again somewhere quieter if it misses you." : "Your voice is saved. The assistant answers only you now.", vp.selfSimilarity < 0.6 ? "default" : "success");
+			const callWord = await this.callWord.voiceChanged(Float32Array.from(vp.vector)).catch(() => null);
+			if (callWord) ctx.toast(callWord, "default");
 		} catch (err) {
 			ctx.toast(`Couldn't save your voice: ${(err as Error).message}`, "error");
 		}

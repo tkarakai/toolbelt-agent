@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Experimental: record a **call word**, the first step towards calling the Assistant without touching anything. In the Voice settings, **Record a call word** and say a name four times ("hey" and a name works best). It goes by how it sounds, not how it's spelled, so it can be a name in any language. The microphone then stays on for you to try it: each thing you say is listed as your call word, a near miss or something else, with how close it came, and **Sensitivity** changes how strict it is while you try. With "Only answer me" on, it must be your voice too. For now that's all it does: calling the Assistant from its sleep comes in a later version. Your recordings are kept on this Mac as numbers, never as audio, and nothing you say while recording or trying is turned into text or sent anywhere.
+- Forgetting your voiceprint ("Only answer me") also forgets whose voice your call word was recorded in; the call word itself stays.
 
 ## 0.21.0 — 2026-12-23
 - **The Direct agent says what it can't do, and what would work instead.** Asked to look something up on the web, read a file or text you, it says so in a sentence and offers what it can do: you read it the detail and it records it, or it sets a reminder and says that it is a reminder and not a text. It no longer fills in a number or a date you didn't give, and it says what a row holds only after reading it.

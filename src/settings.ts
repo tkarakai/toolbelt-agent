@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { AGENTS, type AgentId } from "./agents";
 import type { Keep } from "./threads";
 import { cleanPhrasing, cleanTuned, type Phrasing, type Tuned } from "./voice/tuning";
+import type { Sensitivity } from "./voice/wake";
 
 /** An environment variable: a secret one's value is in the Keychain and empty here. */
 export type Var = { key: string; value: string; selected: boolean; secret: boolean };
@@ -68,6 +69,8 @@ export type VoiceSettings = {
 	idle: number;
 	/** Only answer the enrolled voice (the voiceprint is in the data folder). */
 	onlyMe: boolean;
+	/** How close a call must come to the recorded call word (see voice/wake.ts). */
+	wake: Sensitivity;
 	/** While talking: the chat, or the voice only (the window stays a bar with what it's doing). */
 	show: "chat" | "voice";
 	/** Advanced: the timings and spoken extras that differ from the defaults (see voice/tuning.ts). */
@@ -75,10 +78,11 @@ export type VoiceSettings = {
 	/** Advanced: the person's own phrases for what the voice says by itself. */
 	phrases: Phrasing;
 };
-export const VOICE_DEFAULTS: VoiceSettings = { on: false, stt: "", tts: "", voice: "", speed: 1, longWait: 4500, idle: 30, onlyMe: false, show: "chat", tuned: {}, phrases: {} };
+export const VOICE_DEFAULTS: VoiceSettings = { on: false, stt: "", tts: "", voice: "", speed: 1, longWait: 4500, idle: 30, onlyMe: false, wake: "normal", show: "chat", tuned: {}, phrases: {} };
 export const SPEEDS = [0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5];
 export const LONG_WAITS = [3000, 4500, 6000];
 export const IDLE_CLOSE = [15, 30, 0];
+export const SENSITIVITIES: Sensitivity[] = ["strict", "normal", "relaxed"];
 
 function parseVoice(raw: unknown): VoiceSettings {
 	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
@@ -91,6 +95,7 @@ function parseVoice(raw: unknown): VoiceSettings {
 		longWait: LONG_WAITS.includes(r.longWait as number) ? (r.longWait as number) : VOICE_DEFAULTS.longWait,
 		idle: IDLE_CLOSE.includes(r.idle as number) ? (r.idle as number) : VOICE_DEFAULTS.idle,
 		onlyMe: r.onlyMe === true,
+		wake: SENSITIVITIES.includes(r.wake as Sensitivity) ? (r.wake as Sensitivity) : VOICE_DEFAULTS.wake,
 		show: r.show === "voice" ? "voice" : "chat",
 		tuned: cleanTuned(r.tuned),
 		phrases: cleanPhrasing(r.phrases),

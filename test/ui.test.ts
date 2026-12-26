@@ -342,7 +342,7 @@ test("while a ToolBelt call waits for the person's approval, the chat's title sa
 });
 
 // ── voice (capability `ui.voice`) ──
-const voiceView = (over: Partial<NonNullable<ViewState["voice"]>> = {}): NonNullable<ViewState["voice"]> => ({ hasVoiceprint: false, enroll: { composer: { only: true, label: "Record" }, step: null }, ...over });
+const voiceView = (over: Partial<NonNullable<ViewState["voice"]>> = {}): NonNullable<ViewState["voice"]> => ({ hasVoiceprint: false, enroll: { composer: { only: true, label: "Record" }, step: null }, wake: { saved: false, doing: null, again: false, count: 0, note: null, heard: [], calls: 0, composer: { only: true, label: "Record" } }, ...over });
 const composerOf = (t: ReturnType<typeof view>) => t.children.find((c) => c.type === "composer") as Extract<Node, { type: "composer" }>;
 
 test("voice: the composer takes voice only when it's on, and stays usable while talking", () => {
@@ -417,7 +417,7 @@ test("voice settings: the Advanced card groups every timing, shows defaults and 
 
 test("voice only: while talking, the window stays a bar with what the agent is doing", () => {
 	const messages = [{ role: "user" as const, text: "Add bread" }, { role: "tool" as const, text: "Running New task in OnTrack › Tasks", tool: { name: "run_action" } }];
-	const talking = { composer: { label: "Talk", state: "thinking" as const }, models: null, hasVoiceprint: false, enroll: { composer: { label: "Talk" }, step: 0 } };
+	const talking = voiceView({ composer: { label: "Talk", state: "thinking" }, models: null });
 	const settings = { ...base.settings, voice: { ...base.settings.voice, show: "voice" as const } };
 	const t = view({ settings, messages, collapsed: true, status: "working", voice: talking });
 	expect(t).toMatchObject({ mode: "bar", busy: true });
@@ -433,6 +433,31 @@ test("enrolling: one sentence at a time on a strip-only composer", () => {
 	expect(t.subtitle).toBe("Only answer me");
 	expect(composerOf(t)).toMatchObject({ id: "enroll", voice: { only: true, state: "listening" } });
 	expect(t.children.find((c) => c.type === "markdown")).toMatchObject({ text: expect.stringContaining("Homebrew") });
+});
+
+test("the call word: its card, recording it, and trying it with every verdict and score", () => {
+	const wake = voiceView().wake;
+	const cardOf = (saved: boolean) => view({ page: { view: "voice" }, voice: voiceView({ wake: { ...wake, saved } }) }).children.find((c) => c.type === "card" && c.id === "call-word") as Extract<Node, { type: "card" }>;
+	expect(cardOf(false)).toMatchObject({ title: "Call word (experimental)", actions: [{ id: "voice-wake", label: "Record a call word" }] });
+	expect(cardOf(true).actions!.map((a) => a.id)).toEqual(["voice-wake", "voice-wake-forget"]);
+	const page = (over: Partial<typeof wake>, onlyMe = false) => view({ page: { view: "voice-wake" }, settings: { ...base.settings, voice: { ...DEFAULTS.voice, onlyMe } }, voice: voiceView({ hasVoiceprint: onlyMe, wake: { ...wake, ...over } }) });
+	const recording = page({ doing: "recording", count: 2, note: { text: "That was too short.", tone: "warning" } });
+	expect(recording.subtitle).toBe("Call word");
+	expect(composerOf(recording)).toMatchObject({ id: "wake", voice: { only: true } });
+	expect(recording.children.find((c) => c.type === "progress")).toMatchObject({ label: "2 of 4 recorded", value: 0.5 });
+	expect(recording.children.some((c) => c.type === "form")).toBe(false);
+	const heard = { cutoff: 0.5, voice: null, atMs: 0, checks: 3, at: 1 };
+	const trying = page({ saved: true, doing: "trying", calls: 1, heard: [{ ...heard, kind: "call", score: 0.31, voice: { score: 0.6, needs: 0.4 } }, { ...heard, kind: "not-me", score: 0.4, voice: { score: 0.1, needs: 0.4 } }, { ...heard, kind: "other", score: 0.55 }, { ...heard, kind: "other", score: 0.9 }] }, true);
+	const list = trying.children.find((c) => c.type === "list") as Extract<Node, { type: "list" }>;
+	expect(list.items.map((i) => i.title)).toEqual(["Your call word", "Your call word, but not your voice", "Close, but not your call word", "Something else"]);
+	expect(list.items[0]!.subtitle).toBe("distance 0.31 of 0.50 · voice 0.60");
+	expect(new Set(list.items.map((i) => i.id)).size).toBe(4);
+	expect(trying.children.find((c) => c.type === "form")).toMatchObject({ id: "voice-wake", fields: [{ id: "wake", value: "normal" }] });
+	expect(trying.children.at(-1)).toMatchObject({ type: "composer", id: "wake" });
+	expect(JSON.stringify(trying.children)).toContain("so it must be your voice too");
+	expect(trying.actions!.map((a) => a.id)).toEqual(["voice-settings", "voice-wake-again", "voice-wake-forget"]);
+	// Recording again: the saved one is kept meanwhile, and there's nothing to press twice.
+	expect(page({ saved: true, again: true }).actions!.map((a) => a.id)).toEqual(["voice-settings"]);
 });
 
 test("the chat's title says when the agent is catching up on the conversation", () => {

@@ -71,7 +71,9 @@ the Direct's model server (oMLX with Parakeet and Kokoro, or the more expressive
 with any agent in use. **Only answer me** records three sentences so it answers only your voice. A
 small model on this Mac tells what you mean: "shut up" stops it, "thank you" gets a "you're
 welcome", "say that again" repeats the answer, "that's all" ends the conversation, and something
-said to someone else isn't answered. Voice
+said to someone else isn't answered. **Call word** (experimental) records a name you'd call the
+assistant by, in any language, and lets you try how well it's recognized; calling the assistant
+with it comes in a later version. Voice
 is off by default and loads nothing until you start talking.
 
 ## What the agent can do
