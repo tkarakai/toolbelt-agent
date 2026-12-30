@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.21.2 — 2026-12-30
 - **"On it." and "Still working on it." no longer break up.** The voice said these just as your model started reading the question, and on a Mac doing both, the speech came slower than it played. The Assistant now makes its own short phrases ahead, while nobody is waiting, and always plays each in one piece. The voice log also records when anything it said broke up.
 
 ## 0.21.1 — 2026-12-30
