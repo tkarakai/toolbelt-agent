@@ -86,6 +86,18 @@ describe("the playback clock", () => {
 		expect(c.done("t2.1", "played")).toEqual({ seconds: 1, local: "ack", lateMs: 90 });
 	});
 
+	test("a clip whose audio comes slower than it plays says how long it broke up, apart from its lateness", () => {
+		let now = 0;
+		const c = new PlaybackClock(() => now);
+		c.sent("t1.1", 2400, 24000, "ack"); // 100 ms
+		now = 300; // 200 ms of nothing
+		c.sent("t1.1", 2400, 24000, "ack");
+		now = 350; // in time
+		c.sent("t1.1", 2400, 24000, "ack");
+		now = 540;
+		expect(c.done("t1.1", "played")).toEqual({ seconds: 0.3, local: "ack", lateMs: 40, brokeMs: 200 });
+	});
+
 	test("a stopped clip has no lateness, and what was queued after it is gone", () => {
 		let now = 0;
 		const c = new PlaybackClock(() => now);

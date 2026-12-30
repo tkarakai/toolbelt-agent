@@ -149,6 +149,8 @@ export type Answerer = (text: string, o: { signal: AbortSignal; continues: boole
 export type Speech = {
 	transcribe(audio16k: Float32Array): Promise<{ text: string; ms: number }>;
 	speak(text: string, o: { signal: AbortSignal; onAudio: (chunk: Float32Array, rate: number) => void }): Promise<void>;
+	/** Says one of the voice's own phrases ("One sec.") in one piece (phrases.ts); `speak` when left out. */
+	own?: Speech["speak"];
 	/** An answer's phrase as the voice should say it (speakable.ts, for the voice's language). */
 	speakable?: (text: string) => string;
 };
@@ -394,6 +396,23 @@ export class VoiceEngine {
 		if (!say) return null;
 		const own = this.config.phrases[kind];
 		return this.pick(own?.length ? own : PHRASES[kind]);
+	}
+
+	/** Every phrase of its own it may say as it's set up now, the likeliest first, to make them ahead (phrases.ts). */
+	ownPhrases(): string[] {
+		const c = this.config;
+		const kinds: [PhraseKind, boolean][] = [["ack", c.ack], ["still", c.sayStill], ["welcome", c.sayWelcome], ["queued", c.sayQueued], ["here", c.sayHere], ["listening", c.sayHere], ["waiting", c.sayWaiting], ["catchingUp", c.sayCatchingUp]];
+		return [...new Set([...kinds.filter(([, on]) => on).flatMap(([k]) => (c.phrases[k]?.length ? c.phrases[k]! : PHRASES[k])), BYE])];
+	}
+
+	/** Nobody is speaking or waiting for an answer. */
+	get quiet() {
+		return !this.busy && !this.detector.active;
+	}
+
+	private speaker(own: boolean): Speech["speak"] {
+		const { speech } = this.d;
+		return (own && speech.own) || speech.speak;
 	}
 
 	update(config: Partial<EngineConfig>) {
@@ -986,7 +1005,7 @@ export class VoiceEngine {
 				let started = false;
 				synthesizing = true;
 				try {
-					await this.d.speech.speak(text, {
+					await this.speaker(!!local)(text, {
 						signal: abort.signal,
 						onAudio: (chunk, rate) => {
 							if (abort.signal.aborted || !chunk.length) return;
@@ -1181,7 +1200,7 @@ export class VoiceEngine {
 		this.trace("say", { clip, text, local: kind });
 		let started = false;
 		try {
-			await this.d.speech.speak(text, {
+			await this.speaker(true)(text, {
 				signal: abort.signal,
 				onAudio: (chunk, rate) => {
 					if (abort.signal.aborted || !chunk.length) return;
