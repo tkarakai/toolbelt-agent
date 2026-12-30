@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+## 0.21.1 — 2026-12-30
 - Updated the libraries the Direct agent runs on (Pi 1.10) and the development dependencies (Bun types 1.5, TypeScript 7.1).
 
 ## 0.21.0 — 2026-12-23
