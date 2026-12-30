@@ -763,6 +763,12 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   As a conversation starts it asks speech-to-text, text-to-speech and (through `warm`, for Direct
   on this Mac) the answering model for something small, so the server has loaded them by the time
   the first question ends.
+- **Its own phrases are made ahead** (`src/voice/phrases.ts`, `OwnPhrases`): "One sec." is said just
+  as the answering model starts reading the question, and a model server on the same GPU then makes
+  speech slower than it plays (measured: 4 to 11 breaks in a phrase of a second). So once a conversation is on, every phrase it
+  may say (`ownPhrases()`) is made one at a time while nobody speaks or waits (`quiet`), and kept in
+  memory for the server, model, voice and speed, across conversations. A phrase that isn't ready is
+  made whole before it plays: later, never in pieces. Answers stream as before.
 - **The voice log** (`src/voicelog.ts`, `voice/log.jsonl` in the data folder, mode 600): one JSON
   line per event, kept 14 days (pruned when the plugin first writes in a run; a file over 20 MB
   loses its older half). It is for reconstructing a conversation afterwards: what was heard, what
@@ -790,8 +796,10 @@ microphone and the speaker on each screen; the plugin owns the conversation.
     or by timing), `queued` (said while the agent acts), `ignored` (the words and the reason),
     `bye` (saying it, held while something is heard, cancelled because the person spoke, ended).
   - `say` (each phrase the voice speaks: clip, text as spoken, `written` when the answer had it
-    otherwise, `local` for its own phrases), `played` (a
-    clip's length and `lateMs`, the delay of the network and the device's buffer), `cut` (what
+    otherwise, `local` for its own phrases), `phrase` (one of its own: `ready` when it was made
+    ahead, and the ms until it could be sent), `phrases` (how many were made ahead, how many failed),
+    `played` (a clip's length, `lateMs`, the delay of the network and the device's buffer, and
+    `brokeMs`, how long it broke up because its audio came slower than it plays), `cut` (what
     was heard of an answer that was stopped), `step` (during an answer: a tool call and its
     plugin, an approval wait, catching up).
   - **Recordings** (`VoiceAudio`, `recordAudio` in Advanced, off by default): the microphone's

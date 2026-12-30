@@ -1,6 +1,6 @@
 {
   "name": "toolbelt-agent",
-  "version": "0.21.0",
+  "version": "0.21.2",
   "private": true,
   "description": "Ask an AI agent about your tools from a floating ask bar. A Toolbelt plugin.",
   "type": "module",
@@ -16,14 +16,14 @@
     "voice:wake": "bun scripts/wake-ordinary.ts"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.9.0",
-    "@earendil-works/pi-ai": "1.9.0",
-    "@earendil-works/pi-durable": "1.9.0",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
     "@toolbelt/sdk": "https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.33.0/toolbelt-sdk-0.33.0.tgz",
     "onnxruntime-node": "1.31.1"
   },
   "devDependencies": {
-    "@types/bun": "1.4.5",
-    "typescript": "~7.0.2"
+    "@types/bun": "1.5.0",
+    "typescript": "~7.1.2"
   }
 }

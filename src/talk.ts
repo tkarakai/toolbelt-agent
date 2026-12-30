@@ -15,6 +15,7 @@ import type { AgentSession } from "./session";
 import type { VoiceSettings } from "./settings";
 import { engineConfig } from "./voice/tuning";
 import type { AnswerEvent, EngineOut, VoiceEngine } from "./voice/engine";
+import type { Synthesize } from "./voice/phrases";
 import type { SpeechServer } from "./voice/speech";
 import { PlaybackClock, type VoiceLogEvent } from "./voicelog";
 
@@ -39,6 +40,7 @@ type Loaded = {
 	turn: typeof import("./voice/turn");
 	speaker: typeof import("./voice/speaker");
 	speech: typeof import("./voice/speech");
+	phrases: import("./voice/phrases").OwnPhrases;
 	vad: () => Promise<import("./voice/turn").SileroVad>;
 	smart: import("./voice/turn").SmartTurn;
 	encoder: import("./voice/speaker").SpeakerEncoder | null;
@@ -224,12 +226,12 @@ export class Talk {
 	private load(): Promise<Loaded> {
 		this.loaded ??= (async () => {
 			await this.runtime();
-			const [engine, turn, speaker, speech, controller] = await Promise.all([import("./voice/engine"), import("./voice/turn"), import("./voice/speaker"), import("./voice/speech"), import("./voice/controller")]);
+			const [engine, turn, speaker, speech, controller, phrases] = await Promise.all([import("./voice/engine"), import("./voice/turn"), import("./voice/speaker"), import("./voice/speech"), import("./voice/controller"), import("./voice/phrases")]);
 			const smart = await turn.SmartTurn.load();
 			const encoder = await speaker.SpeakerEncoder.load().catch((e) => (this.o.log?.(`voice: no speaker model (${(e as Error).message})`), null));
 			// Without the turn classifier the word rules decide alone.
 			const intent = await import("./voice/intent").then((m) => m.IntentModel.load()).catch((e) => (this.o.log?.(`voice: no turn classifier (${(e as Error).message})`), null));
-			return { engine, turn, speaker, speech, controller, smart, encoder, intent, vad: () => turn.SileroVad.load() };
+			return { engine, turn, speaker, speech, phrases: new phrases.OwnPhrases(), controller, smart, encoder, intent, vad: () => turn.SileroVad.load() };
 		})();
 		this.loaded.catch(() => (this.loaded = null));
 		return this.loaded;
@@ -279,13 +281,21 @@ export class Talk {
 			const decider = tuned.controller ? await l.controller.decisionModel(server).catch(() => null) : null;
 			if (tuned.controller) this.o.record?.({ e: "controller", session: live.session, model: decider });
 			if (decider) void timed(() => l.controller.serverController(server, decider).decide({ history: [], doing: { kind: "idle" }, said: "Hello." })).then(warmed("controller"), () => {});
+			// The speed is read for each phrase, so a change in the settings is heard at the next one.
+			const speed = () => this.o.settings().speed;
+			const speak: Synthesize = (text, o) => l.speech.speak(server, text, tts, { voice, speed: speed(), signal: o.signal, onAudio: o.onAudio });
+			const sound = () => JSON.stringify([server.url, tts, voice, speed()]);
 			live.engine = new l.engine.VoiceEngine({
 				vad: await l.vad(),
 				smart: l.smart,
 				speech: {
 					transcribe: (audio) => l.speech.transcribe(server, audio, stt, { prompt: VOCABULARY }),
-					// The speed is read for each phrase, so a change in the settings is heard at the next one.
-					speak: (text, o) => l.speech.speak(server, text, tts, { voice, speed: this.o.settings().speed, signal: o.signal, onAudio: o.onAudio }),
+					speak,
+					own: async (text, o) => {
+						const t0 = performance.now();
+						const said = await l.phrases.say(sound(), text, speak, o);
+						if (said) this.o.record?.({ e: "phrase", session: live.session, text, ready: said.ready, ms: Math.round(performance.now() - t0) });
+					},
 					speakable: (text) => l.speech.speakable(text, { english }),
 				},
 				answer: (text, o) => this.answer(text, o),
@@ -298,6 +308,13 @@ export class Talk {
 			});
 			for (const p of live.pending) live.engine.push(p);
 			live.pending = [];
+			// Its own phrases, made while nothing else needs the model server.
+			const { engine } = live;
+			const now = sound();
+			void timed(async () => {
+				const r = await l.phrases.prepare(now, engine.ownPhrases(), speak, { free: () => engine.quiet, wanted: () => this.live === live && sound() === now });
+				if (r.made || r.failed) this.o.record?.({ e: "phrases", session: live.session, ...r });
+			});
 		} catch (e) {
 			live.failed = true;
 			ctx.toast((e as Error).message, "error");
