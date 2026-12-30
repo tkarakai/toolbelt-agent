@@ -118,6 +118,7 @@ describe("asleep", () => {
 		expect(letters(got)).toBe("mnopqr");
 		// The log has the call and what decided it; of the rest, only how much there was.
 		expect(log.map((e) => e.e)).toEqual(["standby-start", "wake", "standby-end"]);
+		expect(log[0]).toMatchObject({ via: "window" });
 		expect(log[1]).toMatchObject({ session: "s1", score: expect.any(Number), cutoff: expect.any(Number), voice: { score: 1 } });
 		expect(log[2]).toMatchObject({ others: 1, closest: expect.any(Number), reason: "person" });
 	});

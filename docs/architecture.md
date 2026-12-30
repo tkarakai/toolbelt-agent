@@ -9,7 +9,7 @@ approvals and audit log.
 
 Toolbelt launches the bundled `index.js` with Bun. The plugin uses the public `@toolbelt/sdk`
 package over JSON lines on stdin/stdout; stderr is diagnostic output (agent stderr is relayed to it
-prefixed `[agent]`). The manifest declares protocol 3 and requires ToolBelt 0.34.0 (SDK 0.24.0 is
+prefixed `[agent]`). The manifest declares protocol 3 and requires ToolBelt 0.34.0 (SDK 0.44.0 is
 pinned). What agents are told (`PREAMBLE`, the Direct agent's `ROLE` and its maps) is written for
 the agent interface ToolBelt has had since 0.33.0 (`read_map`, `change`), and the plugin in view
 comes from 0.34.0's `in-view` capability, declared optional: without it the Direct agent guesses
@@ -828,7 +828,7 @@ microphone and the speaker on each screen; the plugin owns the conversation.
 - **Asleep** (`src/standby.ts`, `voice.standby`; experimental, capability `ui.voice-standby`). With voice
   and the switch on and a call word saved, each start of the plugin asks ToolBelt to listen while no
   conversation is on; ToolBelt owns the microphone, the person's permission, Pause and when it may
-  listen. Its audio goes to `wake.ts` alone; the last 6 s are held in memory. A call
+  listen, on the Mac or on a paired phone in its place (the same sessions, `via: "remote"`). Its audio goes to `wake.ts` alone; the last 6 s are held in memory. A call
   (`ctx.voice.call`) first puts the chat with its composer on screen: the ongoing conversation, the
   chat on screen when it was used within two hours, or a new one. What was said from the end of the
   call word (`WakeEvent.endMs`) goes to the conversation as its first audio, and so does the standby
@@ -843,7 +843,7 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   you" (`voice-not-called`): it ends the conversation, takes its question and answer out of the chat
   and gives the next question a new session, so the agent doesn't know them either. Changes the
   person allowed stay.
-- **What the log has of it**: `standby` (each state), `standby-start` (the cutoff), `wake` and
+- **What the log has of it**: `standby` (each state), `standby-start` (the cutoff, and `via`: the Mac or a phone), `wake` and
   `wake-near` (every call, the phrase in another voice, and misses within 15% of the cutoff, with
   their scores), `standby-end` (how much other speech there was and the closest it came), `called`
   (how much was handed over), `wake-missed`, and `wake-wrong` with the call's scores.

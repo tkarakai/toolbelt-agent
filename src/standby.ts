@@ -105,11 +105,11 @@ export class Standby {
 		return this.on?.session === session;
 	}
 
-	/** ToolBelt started listening. */
-	async start(session: string) {
+	/** ToolBelt started listening. `via`: on the Mac, or on a paired phone ("remote"), whose browser processes its audio. */
+	async start(session: string, via = "window") {
 		const on: On = { session, detector: null, chain: Promise.resolve(), held: [], end: 0, fed: 0, skipped: 0, calledAt: null, sink: null, others: 0, closest: Infinity, sinceMs: this.now() };
 		this.on = on;
-		on.chain = this.listen(on).catch((e: Error) => this.fail(on, e));
+		on.chain = this.listen(on, via).catch((e: Error) => this.fail(on, e));
 		await on.chain;
 	}
 
@@ -157,13 +157,13 @@ export class Standby {
 		if (this.on) this.stopped(this.on.session, "closed");
 	}
 
-	private async listen(on: On) {
+	private async listen(on: On, via: string) {
 		const loaded = await this.o.load();
 		const word = loaded.wake.loadWake(this.o.dir, loaded.encoder.id);
 		if (!word) throw new Error("The saved call word can't be read. Record it again.");
 		on.detector = new loaded.wake.WakeDetector(await loaded.vad(), loaded.encoder, word, { sensitivity: () => this.o.settings().wake, onlyMe: () => this.onlyMe() });
 		this.view_ = { ...this.view_, problem: null };
-		this.o.record?.({ e: "standby-start", session: on.session, sensitivity: this.o.settings().wake, onlyMe: this.onlyMe(), cutoff: round(word.cutoff(this.o.settings().wake)), voiceprint: !!word.voiceprint });
+		this.o.record?.({ e: "standby-start", session: on.session, via, sensitivity: this.o.settings().wake, onlyMe: this.onlyMe(), cutoff: round(word.cutoff(this.o.settings().wake)), voiceprint: !!word.voiceprint });
 	}
 
 	private async hear(on: On, audio: Float32Array) {

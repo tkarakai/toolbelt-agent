@@ -303,7 +303,7 @@ export class Talk {
 		if (start.standby) {
 			// The conversation's models too, so the answer to a call doesn't wait for them.
 			void this.load().catch(() => {});
-			return this.standby.start(start.session);
+			return this.standby.start(start.session, start.via);
 		}
 		if (start.composer === ENROLL_COMPOSER) return this.startEnrolling(start.session, ctx);
 		if (start.composer === WAKE_COMPOSER) return this.callWord.start(start.session, ctx);
