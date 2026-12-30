@@ -83,6 +83,7 @@ describe("declarations", () => {
 			"model-api": { effect: "view" },
 			"model-api-advanced": { effect: "view" },
 			voice: { effect: "write" },
+			"voice-wake": { effect: "write" },
 			"voice-only": { effect: "write" },
 			"voice-phrases": { effect: "write" },
 			"voice-tuning-fillers": { effect: "write" },
@@ -92,6 +93,7 @@ describe("declarations", () => {
 		});
 		expect(effect("voice-heard")).toBe("external");
 		expect(effect("voice-forget")).toBe("destructive");
+		expect(effect("voice-wake-forget")).toBe("destructive");
 	});
 });
 
@@ -140,6 +142,17 @@ describe("every page renders with declared ids, and events answer", () => {
 		}
 		// On the agents list, Discard has no agent to discard.
 		expect(await host.event("floating", "discard")).toMatchObject({ handled: false });
+		expect(await host.event("floating", "done")).toMatchObject({ handled: true });
+		clean();
+	});
+
+	test("the call word's page and its sensitivity", async () => {
+		expect(await host.event("floating", "voice-wake")).toMatchObject({ handled: true });
+		expect(await host.event("floating", "field", { form: "voice-wake", field: "wake", value: "strict" })).toMatchObject({ handled: true });
+		expect(JSON.parse(readFileSync(join(root, "settings.json"), "utf8")).voice.wake).toBe("strict");
+		expect(await host.event("floating", "field", { form: "voice-wake", field: "wake", value: "loud" })).toMatchObject({ handled: false });
+		expect(await host.event("floating", "voice-settings")).toMatchObject({ handled: true });
+		expect(await host.event("floating", "back")).toMatchObject({ handled: true });
 		expect(await host.event("floating", "done")).toMatchObject({ handled: true });
 		clean();
 	});

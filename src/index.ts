@@ -16,8 +16,9 @@ import { HEARD, Talk } from "./talk";
 import { newId, Threads, titleOf, type Keep } from "./threads";
 import { carryOver, keepSince, Ongoing, ONGOING_TITLE, splitOff, trimConversation, turnsIn, type Retired } from "./ongoing";
 import { actions, dirty, EARLIER_STEP, floating, FORMS, SUGGESTIONS, type ModelList, type Page, type SpeechModels, type TestResult } from "./ui";
-import { IDLE_CLOSE, LONG_WAITS, SPEEDS, type VoiceSettings } from "./settings";
+import { IDLE_CLOSE, LONG_WAITS, SENSITIVITIES, SPEEDS, type VoiceSettings } from "./settings";
 import { cleanPhrasing, defaultOf, parse as parseTuning, PHRASE_KINDS, tuningFor } from "./voice/tuning";
+import type { Sensitivity } from "./voice/wake";
 
 const data = dataDir();
 let settings: Settings = loadSettings(data);
@@ -622,7 +623,7 @@ export const definition: PluginDefinition = {
 				summarizing: session.summarizing,
 				meter: c.capabilities.has("ui.floating-meter"),
 				steps: c.capabilities.has("ui.conversation-steps"),
-				...(c.capabilities.has("ui.voice") ? { voice: { composer: talk.composer(c), models: speechModels, hasVoiceprint: talk.hasVoiceprint, enroll: { composer: talk.enrollComposer(), step: talk.enrollStep() } } } : {}),
+				...(c.capabilities.has("ui.voice") ? { voice: { composer: talk.composer(c), models: speechModels, hasVoiceprint: talk.hasVoiceprint, enroll: { composer: talk.enrollComposer(), step: talk.enrollStep() }, wake: { composer: talk.callWord.composer(), ...talk.callWord.view() } } } : {}),
 			});
 		},
 	},
@@ -637,11 +638,23 @@ export const definition: PluginDefinition = {
 		} else if (name === "stop") session.stop();
 		else if (name === HEARD) talk.overrule();
 		else if (name === "voice-settings") {
+			// Leaving the call word's page closes its microphone.
+			talk.callWord.close();
 			page = { view: "voice" };
 			if (!speechModels || speechModels.state === "failed") void refreshSpeechModels();
 		} else if (name === "voice-models") void refreshSpeechModels();
 		else if (name === "voice-enroll") page = { view: "voice-enroll" };
 		else if (name === "voice-forget") await talk.forget();
+		else if (name === "voice-wake") {
+			talk.callWord.keep();
+			page = { view: "voice-wake" };
+		} else if (name === "voice-wake-again") await talk.callWord.replace();
+		else if (name === "voice-wake-forget") await talk.callWord.forget();
+		else if (name === "field" && (payload as { form?: string })?.form === "voice-wake") {
+			const { field, value } = payload as { field: string; value: unknown };
+			if (field !== "wake" || !SENSITIVITIES.includes(value as Sensitivity)) return false;
+			save({ ...settings, voice: { ...settings.voice, wake: value as Sensitivity } });
+		}
 		else if (name === "voice-tuning-reset") {
 			save({ ...settings, voice: { ...settings.voice, tuned: {}, phrases: {} } });
 			talk.updated();

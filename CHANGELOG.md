@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Experimental: record a **call word**, the first step towards calling the Assistant without touching anything. In the Voice settings, **Record a call word** and say a name four times ("hey" and a name works best). It goes by how it sounds, not how it's spelled, so it can be a name in any language. The microphone then stays on for you to try it: each thing you say is listed as your call word, a near miss or something else, with how close it came, and **Sensitivity** changes how strict it is while you try. With "Only answer me" on, it must be your voice too. For now that's all it does: calling the Assistant from its sleep comes in a later version. Your recordings are kept on this Mac as numbers, never as audio, and nothing you say while recording or trying is turned into text or sent anywhere.
+- Forgetting your voiceprint ("Only answer me") also forgets whose voice your call word was recorded in; the call word itself stays.
 
 ## 0.21.2 — 2026-12-30
 - **"On it." and "Still working on it." no longer break up.** The voice said these just as your model started reading the question, and on a Mac doing both, the speech came slower than it played. The Assistant now makes its own short phrases ahead, while nobody is waiting, and always plays each in one piece. The voice log also records when anything it said broke up.
