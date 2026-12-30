@@ -345,6 +345,8 @@ export type WakeEvent = {
 	/** When, in the audio heard so far, and how many checks the stretch of speech took. */
 	atMs: number;
 	checks: number;
+	/** Where the phrase ended (a call), in the same time: what follows was said to the assistant. */
+	endMs?: number;
 };
 
 /** Listens for the phrase, and for nothing else: no speech is turned into words. */
@@ -421,7 +423,8 @@ export class WakeDetector {
 			if (!this.notMe || voice.score > this.notMe.voice!.score) this.notMe = { score: at.worst, voice };
 			return null;
 		}
-		const e = this.event("call", at.worst, voice);
+		const endMs = Math.round(this.atMs - ((this.recent.length - Math.min(this.recent.length, sampleAt(at.to + 1))) / RATE) * 1000);
+		const e = { ...this.event("call", at.worst, voice), endMs };
 		// The same call isn't heard twice: only what comes after it is looked at from here on.
 		this.recent = this.recent.slice(Math.min(this.recent.length, sampleAt(at.to + 1)));
 		this.over();

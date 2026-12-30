@@ -10,7 +10,8 @@ import { IDLE_SUMMARY_SHARE, reserveTokens } from "./model-api/context";
 import { NOTIFY_AFTER, type KeepState } from "./keeper";
 import type { Problem, Status, Usage } from "./session";
 import { findCustom, IDLE_CLOSE, isCustom, LONG_WAITS, MODEL_API_KEY, SPEEDS, secretPrefix, type ConnectionId, type ModelApiSettings, type Settings, type Var, type VoiceSettings } from "./settings";
-import { ENROLL_COMPOSER, ENROLL_SENTENCES, HEARD } from "./talk";
+import type { StandbyView } from "./standby";
+import { ENROLL_COMPOSER, ENROLL_SENTENCES, HEARD, NOT_CALLED } from "./talk";
 import type { Notes } from "./ongoing";
 import type { ThreadMeta } from "./threads";
 import { defaultOf, format, GROUPS, PHRASE_KINDS, phraseDefaults, TUNING, type Tuning } from "./voice/tuning";
@@ -63,6 +64,7 @@ const EFFECTS: Record<string, ActionDeclaration> = {
 	discard: { effect: "view" },
 	delete: { effect: "destructive" },
 	[HEARD]: { effect: "external", describe: "Answers what ToolBelt didn't take for your voice" },
+	[NOT_CALLED]: { effect: "write", describe: "Ends a conversation the call word opened by mistake, and takes back what it asked" },
 	"voice-settings": { effect: "view" },
 	"voice-enroll": { effect: "view" },
 	"voice-record": { effect: "view" },
@@ -118,7 +120,7 @@ export type VoiceView = {
 	/** The enrollment composer's voice, and which sentence it's on (null: not recording). */
 	enroll: { composer: ComposerVoice; step: number | null };
 	/** The call word: whether one is saved, and its page's microphone. */
-	wake: CallWordView & { composer: ComposerVoice };
+	wake: CallWordView & { composer: ComposerVoice; /** Listening for it while no conversation is on; absent on a ToolBelt that can't. */ standby?: StandbyView };
 };
 
 export type ViewState = {
@@ -789,10 +791,10 @@ function voiceView(s: ViewState, v: VoiceView): Node {
 		id: "call-word",
 		title: "Call word (experimental)",
 		description: v.wake.saved
-			? "Your call word is on this Mac as numbers, not audio. For now you can only try how well it's recognized: calling the assistant with it comes in a later version."
-			: "Record a name to call the assistant by, in any language: it goes by the sound, not the spelling. For now you can only try how well it's recognized: calling the assistant with it comes in a later version.",
+			? "Say it to start talking without touching the Mac. It's kept on this Mac as numbers, not audio."
+			: "Record a name to call the assistant by, in any language: it goes by the sound, not the spelling. Then you can start talking without touching the Mac.",
 		actions: [{ id: "voice-wake", label: v.wake.saved ? "Try it" : "Record a call word", icon: "mic" }, ...(v.wake.saved ? [FORGET_WAKE] : [])],
-		children: [],
+		children: v.wake.saved ? standbyRows(vs, v) : [],
 	});
 	children.push(advancedCard(vs));
 	return { type: "floating", mode: "panel", subtitle: "Voice settings", actions: [ACTIONS.back, { id: "voice-models", label: "List the server's models again", icon: "refresh-cw" }], children };
@@ -868,6 +870,39 @@ function enrollView(v: VoiceView): Node {
 	};
 }
 
+/** Listening for the call word: the switch, and whether ToolBelt listens now or why not. */
+function standbyRows(vs: VoiceSettings, v: VoiceView): Node[] {
+	const s = v.wake.standby;
+	if (!s) return [{ type: "text", tone: "muted", text: "Update ToolBelt to call the assistant with it. Until then you can try how well it's recognized." }];
+	if (!vs.on) return [{ type: "text", tone: "muted", text: "Turn on “Talk to the assistant” to use it." }];
+	const rows: Node[] = [{ type: "form", id: "voice-wake", fields: [{ type: "switch", id: "standby", label: "Listen for it", value: vs.standby, description: "The Mac's microphone stays on while nothing else uses it, and only listens for your call word. After a minute in which you say nothing to it, the assistant goes back to sleep." }] }];
+	if (!vs.standby) return rows;
+	const [text, tone] = standbyWords(s);
+	rows.push({ type: "text", text, tone });
+	if (!(vs.onlyMe && v.hasVoiceprint)) rows.push({ type: "text", tone: "muted", text: "Anyone who says it is answered. With “Only answer me” on, it must be your voice." });
+	return rows;
+}
+
+/** Whether ToolBelt listens, in the person's words. ToolBelt's menu bar window says the same, and has Pause. */
+export function standbyWords(s: StandbyView): [text: string, tone: "success" | "warning" | "muted"] {
+	if (s.problem) return [`Not listening: ${s.problem}`, "warning"];
+	switch (s.state) {
+		case "listening": return ["Listening for your call word.", "success"];
+		case "asking": return ["ToolBelt asks you first: allow it there.", "warning"];
+		case "off": return ["ToolBelt doesn't let the assistant listen. Allow it in ToolBelt's Settings → Listening.", "warning"];
+		case "not-allowed": return ["macOS doesn't let ToolBelt use the microphone. Allow it in System Settings → Privacy & Security → Microphone.", "warning"];
+		case "no-microphone": return ["Not listening: there's no microphone to listen with. A Bluetooth headset doesn't count.", "warning"];
+		case "no-sound": return ["Not listening: no sound comes from the microphone.", "warning"];
+		case "lid-closed": return ["Not listening while the lid is closed: that turns the Mac's microphone off. A wired microphone works.", "muted"];
+		case "battery": return ["Not listening on battery. ToolBelt's Settings → Listening can change that.", "muted"];
+		case "locked": return ["Not listening while the Mac is locked.", "muted"];
+		case "in-use": return ["Not listening while another app uses a microphone.", "muted"];
+		case "paused": return ["Paused in ToolBelt's menu bar window.", "muted"];
+		case "talking": return ["Listens again after this conversation.", "muted"];
+		default: return ["Starting…", "muted"];
+	}
+}
+
 /** One thing heard while trying the call word, with the scores that decided it. */
 function heardItem(h: Heard, i: number): Extract<Node, { type: "list" }>["items"][number] {
 	const close = h.kind === "other" && h.score <= h.cutoff * 1.15;
@@ -883,7 +918,7 @@ function wakeView(vs: VoiceSettings, v: VoiceView): Node {
 	const recording = w.doing === "recording" || (!w.doing && (!w.saved || w.again));
 	const children: Node[] = [];
 	if (recording) {
-		children.push({ type: "text", tone: "muted", text: `Say what you want to call the assistant, ${WAKE_TIMES} times, with a short pause after each. Say it as you would across the room. “Hey” and an unusual name works best: names that sound alike, such as “buddy” and “bunny”, are hard to tell apart.` });
+		children.push({ type: "text", tone: "muted", text: `Say what you want to call the assistant, ${WAKE_TIMES} times, with a short pause after each. Say it as you would across the room. “Hey” and an unusual name works best: names that sound alike, such as “buddy” and “bunny”, are hard to tell apart.${w.standby ? " Record it at the Mac if you can: that's the microphone that will listen for it." : ""}` });
 		if (w.doing) children.push({ type: "progress", label: `${w.count} of ${WAKE_TIMES} recorded`, value: w.count / WAKE_TIMES });
 		if (w.again) children.push({ type: "text", tone: "muted", text: "Your saved call word stays until the new one is complete." });
 	} else {

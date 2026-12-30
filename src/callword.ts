@@ -50,6 +50,8 @@ export type CallWordOptions = {
 	voiceprint: () => Promise<Float32Array | null>;
 	load: () => Promise<Loaded>;
 	changed: () => void;
+	/** A call word was recorded, or recorded again. */
+	recorded?: () => void;
 	log?: (line: string) => void;
 	record?: (event: VoiceLogEvent) => void;
 	now?: () => number;
@@ -233,6 +235,7 @@ export class CallWord {
 		const { wake, encoder } = on.loaded;
 		wake.saveWake(this.o.dir, encoder.id, recorder.kept);
 		this.again = false;
+		this.o.recorded?.();
 		await this.trying(on);
 		const voiceprint = this.o.hasVoiceprint() ? await this.o.voiceprint() : null;
 		const other = voiceprint ? await this.voiceChanged(voiceprint) : null;

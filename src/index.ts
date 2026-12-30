@@ -12,13 +12,17 @@ import { isLocal, listModels, pingModel, preset, readConfig, type Api, type Conf
 import { AgentSession, PREPARED_AGENT, sweepUnusedSessions, type SessionOptions } from "./session";
 import { customId, exists, findCustom, isCustom, loadSettings, MODEL_API_DEFAULTS, MODEL_API_KEY, SECRET_KEY, saveSettings, secretPrefix, type BuiltInId, type ConnectionId, type ModelApiSettings, type Settings, type Var } from "./settings";
 import { VISIBLE_TURNS, visibleOf } from "./chat";
-import { HEARD, Talk } from "./talk";
+import { HEARD, NOT_CALLED, Talk } from "./talk";
+import { Standby } from "./standby";
 import { newId, Threads, titleOf, type Keep } from "./threads";
 import { carryOver, keepSince, Ongoing, ONGOING_TITLE, splitOff, trimConversation, turnsIn, type Retired } from "./ongoing";
 import { actions, dirty, EARLIER_STEP, floating, FORMS, SUGGESTIONS, type ModelList, type Page, type SpeechModels, type TestResult } from "./ui";
 import { IDLE_CLOSE, LONG_WAITS, SENSITIVITIES, SPEEDS, type VoiceSettings } from "./settings";
 import { cleanPhrasing, defaultOf, parse as parseTuning, PHRASE_KINDS, tuningFor } from "./voice/tuning";
 import type { Sensitivity } from "./voice/wake";
+
+/** A call by the call word goes on with the chat on screen when it was used within this long, else in a new one. */
+const CALL_CONTINUES_MS = 2 * 3_600_000;
 
 const data = dataDir();
 let settings: Settings = loadSettings(data);
@@ -317,6 +321,30 @@ const talk = new Talk({
 		page = { view: "chat" };
 		return ask(text, true);
 	},
+	called: () => {
+		// A call picks up the chat on screen while it's recent; the ongoing conversation always.
+		const last = session.chat.messages.at(-1)?.at ?? (thread ? threads.get(thread)?.updated : undefined);
+		if (!settings.ongoing && !session.busy && last && Date.now() - last > CALL_CONTINUES_MS) newChat();
+		if (settings.voice.show !== "voice") collapsed = false;
+		page = { view: "chat" };
+		ctx?.invalidate("floating");
+	},
+	takeBack: async (asked) => {
+		if (session.busy) session.stop();
+		for (let i = 0; i < 60 && session.busy; i++) await Bun.sleep(50);
+		if (session.busy) return;
+		for (let i = 0; i < asked; i++) session.chat.retract();
+		// The agent has heard it too: the next question goes to a new session, told only what's left.
+		const old = session.session;
+		session.renew();
+		if (settings.ongoing) retire(old);
+		const saved = thread ? threads.load(thread) : null;
+		if (session.chat.messages.some((m) => m.role === "user")) persist();
+		else if (saved?.ongoing) threads.save({ ...saved, count: 0, messages: session.chat.messages, sessionId: null });
+		else if (thread) deleteThread(thread); // it was all there was
+		void prepare();
+		changed();
+	},
 	started: () => {
 		if (settings.voice.show === "voice") collapsed = true;
 	},
@@ -569,6 +597,7 @@ export const definition: PluginDefinition = {
 	async start(c) {
 		ctx = c;
 		if (c.mode === "active") {
+			talk.begin(c);
 			void detect();
 			await toKeychain(c).catch((e) => console.error(`[agent] ${(e as Error).message}`));
 			sweepUnusedSessions(join(data, "model-api"));
@@ -623,7 +652,7 @@ export const definition: PluginDefinition = {
 				summarizing: session.summarizing,
 				meter: c.capabilities.has("ui.floating-meter"),
 				steps: c.capabilities.has("ui.conversation-steps"),
-				...(c.capabilities.has("ui.voice") ? { voice: { composer: talk.composer(c), models: speechModels, hasVoiceprint: talk.hasVoiceprint, enroll: { composer: talk.enrollComposer(), step: talk.enrollStep() }, wake: { composer: talk.callWord.composer(), ...talk.callWord.view() } } } : {}),
+				...(c.capabilities.has("ui.voice") ? { voice: { composer: talk.composer(c), models: speechModels, hasVoiceprint: talk.hasVoiceprint, enroll: { composer: talk.enrollComposer(), step: talk.enrollStep() }, wake: { composer: talk.callWord.composer(), ...talk.callWord.view(), ...(Standby.offered(c) ? { standby: talk.standby.view() } : {}) } } } : {}),
 			});
 		},
 	},
@@ -637,6 +666,7 @@ export const definition: PluginDefinition = {
 			void ask(suggestion ? suggestion.label : String((payload as { text?: string })?.text ?? ""));
 		} else if (name === "stop") session.stop();
 		else if (name === HEARD) talk.overrule();
+		else if (name === NOT_CALLED) await talk.notCalled();
 		else if (name === "voice-settings") {
 			// Leaving the call word's page closes its microphone.
 			talk.callWord.close();
@@ -649,11 +679,17 @@ export const definition: PluginDefinition = {
 			talk.callWord.keep();
 			page = { view: "voice-wake" };
 		} else if (name === "voice-wake-again") await talk.callWord.replace();
-		else if (name === "voice-wake-forget") await talk.callWord.forget();
+		else if (name === "voice-wake-forget") {
+			await talk.callWord.forget();
+			talk.standby.sync();
+		}
 		else if (name === "field" && (payload as { form?: string })?.form === "voice-wake") {
 			const { field, value } = payload as { field: string; value: unknown };
-			if (field !== "wake" || !SENSITIVITIES.includes(value as Sensitivity)) return false;
-			save({ ...settings, voice: { ...settings.voice, wake: value as Sensitivity } });
+			if (field === "standby" && typeof value === "boolean") {
+				save({ ...settings, voice: { ...settings.voice, standby: value } });
+				talk.standby.sync();
+			} else if (field === "wake" && SENSITIVITIES.includes(value as Sensitivity)) save({ ...settings, voice: { ...settings.voice, wake: value as Sensitivity } });
+			else return false;
 		}
 		else if (name === "voice-tuning-reset") {
 			save({ ...settings, voice: { ...settings.voice, tuned: {}, phrases: {} } });
