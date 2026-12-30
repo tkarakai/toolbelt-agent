@@ -36,6 +36,14 @@ export type EngineConfig = {
 	resumeMs: number;
 	/** End the conversation after this much quiet. 0: never. */
 	idleCloseMs: number;
+	/** …or after this much, until something was said to it: it was called by mistake. 0: as `idleCloseMs`. */
+	firstCloseMs: number;
+	/** Only what's said to it, and its answers, count against the quiet: not the TV, or people talking to each other. */
+	idleBySpoken: boolean;
+	/** Shows how long is left for the last of the quiet. 0: never. */
+	countdownMs: number;
+	/** Says that it stops listening before it ends the conversation. */
+	goodbye: boolean;
 	/** Silence before Smart Turn is asked. */
 	stopMs: number;
 	maxSilenceMs: number;
@@ -106,6 +114,10 @@ export const ENGINE_DEFAULTS: EngineConfig = {
 	speakerThreshold: 0.5,
 	resumeMs: 2500,
 	idleCloseMs: 30_000,
+	firstCloseMs: 0,
+	idleBySpoken: false,
+	countdownMs: 0,
+	goodbye: true,
 	stopMs: 200,
 	maxSilenceMs: 2500,
 	longWaitMs: 4500,
@@ -618,6 +630,20 @@ export class VoiceEngine {
 		this.lastActivity = this.now();
 	}
 
+	/** Something was said to it. */
+	private spokenTo() {
+		this.addressed = true;
+		this.touch();
+	}
+	private addressed = false;
+	/** When the speech began of the turns being made out now. */
+	private judging = new Set<{ startAt: number }>();
+
+	/** When it ends if it stays quiet. */
+	private get deadline() {
+		return this.lastActivity + (!this.addressed && this.config.firstCloseMs ? this.config.firstCloseMs : this.config.idleCloseMs);
+	}
+
 	/**
 	 * The person muted the microphone, or unmuted it: no audio arrives meanwhile. A turn being heard
 	 * is dropped, and the muted time doesn't count towards ending a quiet conversation (until it has
@@ -657,8 +683,12 @@ export class VoiceEngine {
 			if ((!this.busy && !this.waiting) || deaf >= ms * DEAF_BUSY_FACTOR) this.endQuiet("no microphone audio");
 			return;
 		}
-		if (this.busy || this.detector.active || this.waiting) return;
-		if (now - this.lastActivity >= ms) {
+		this.show(); // the countdown
+		if (this.busy || this.waiting) return;
+		// Speech that began in time may be for it: it waits to know. By `idleBySpoken` only for that.
+		const { deadline } = this;
+		if (this.config.idleBySpoken ? (this.detector.active && this.speechStartAt <= deadline) || [...this.judging].some((t) => t.startAt <= deadline) : this.detector.active) return;
+		if (now >= deadline) {
 			this.lastActivity = Infinity; // once, until something happens again
 			void this.sayBye();
 		}
@@ -666,6 +696,7 @@ export class VoiceEngine {
 
 	/** Says it stops listening, then ends once that has played (at once if it couldn't say it). */
 	private async sayBye() {
+		if (!this.config.goodbye) return this.endQuiet();
 		const clip = `l${++this.local.n}`;
 		this.byeClip = clip;
 		this.byeAt = this.now();
@@ -684,7 +715,9 @@ export class VoiceEngine {
 		else if (this.outstanding.size) state = "speaking";
 		else if (this.busy) state = "thinking";
 		else state = "listening";
-		const hint = state === "waiting" ? "Tap Allow or Deny" : state === "thinking" && this.catchingUp ? "Catching up on the conversation…" : undefined;
+		const helpful = state === "waiting" ? "Tap Allow or Deny" : state === "thinking" && this.catchingUp ? "Catching up on the conversation…" : undefined;
+		const left = this.deadline - this.now();
+		const hint = helpful ?? (state === "listening" && this.addressed && this.config.countdownMs && left > 0 && left <= this.config.countdownMs ? `Going to sleep in ${Math.ceil(left / 1000)} s` : undefined);
 		const words = this.detector.active || this.holding ? this.words : undefined;
 		const next = { type: "state" as const, state, ...(words ? { words } : {}), ...(hint ? { hint } : {}), ...(this.detector.active ? { hearing: true as const } : {}) };
 		const key = JSON.stringify(next);
@@ -703,7 +736,7 @@ export class VoiceEngine {
 				if (this.overBye) {
 					this.hearingOverBye++;
 					this.lastActivity = this.now();
-				} else this.touch();
+				} else if (!this.config.idleBySpoken) this.touch();
 				this.speechStartAt = this.now();
 				this.over = this.outstanding.size > 0 || this.speechStartAt - this.lastPlayedAt <= this.config.overMs;
 				this.trace("speech", { step: "start", over: this.over, overBye: this.overBye, busy: this.busy, playing: this.outstanding.size, sincePlayedMs: Math.round(this.speechStartAt - this.lastPlayedAt) });
@@ -810,6 +843,16 @@ export class VoiceEngine {
 
 	private async respond(audio: Float32Array, t: { endReason: string; silenceMs?: number; endClock: number; startClock: number; transcript?: string; pauses?: PauseRecord[]; startAt: number; over?: boolean; overBye?: boolean; bargeChecks?: number; judged?: Decision }) {
 		if (this.closed) return;
+		const judging = { startAt: t.startAt };
+		this.judging.add(judging);
+		try {
+			await this.answerTurn(audio, t);
+		} finally {
+			this.judging.delete(judging);
+		}
+	}
+
+	private async answerTurn(audio: Float32Array, t: { endReason: string; silenceMs?: number; endClock: number; startClock: number; transcript?: string; pauses?: PauseRecord[]; startAt: number; over?: boolean; overBye?: boolean; bargeChecks?: number; judged?: Decision }) {
 		const id = ++this.turnId;
 		let resumed = this.resumes(t.startClock, t.startAt) ? this.current : null;
 		const t0 = performance.now();
@@ -879,7 +922,7 @@ export class VoiceEngine {
 		if (resumed) this.trace("joins", { turn: id, with: resumed.id, by: by?.joins ? "controller" : "timing" });
 		const done = (kind: TurnSummary["heard"]) => {
 			this.d.out({ type: "turn", summary: { id, ...base, heard: kind, ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false } });
-			this.touch();
+			this.spokenTo();
 			this.show();
 		};
 		// "Thanks" once it's done: you're welcome. "That's all" with nothing going on: goodbye, and
@@ -907,7 +950,7 @@ export class VoiceEngine {
 				return;
 			}
 			this.checkIn();
-			this.touch();
+			this.spokenTo();
 			this.show();
 			return;
 		}
@@ -922,7 +965,8 @@ export class VoiceEngine {
 			if (heard.kind !== "empty" && heard.kind !== "stop") this.d.out({ type: "ignored", turn: id, reason: heard.kind === "not-me" ? "not-me" : "noise", text });
 			// Another voice or nothing over the goodbye doesn't keep the conversation going.
 			if (t.overBye && (heard.kind === "not-me" || heard.kind === "empty")) this.byeHeard();
-			else this.touch();
+			else if (heard.kind === "stop") this.spokenTo();
+			else if (!this.config.idleBySpoken) this.touch();
 			this.show();
 			return;
 		}
@@ -951,7 +995,7 @@ export class VoiceEngine {
 		this.d.out({ type: "heard", turn: id, text, ...(resumed ? { continues: resumed.id } : {}) });
 		this.trace("asked", { turn: id, text, ...(resumed ? { continues: resumed.id } : {}) });
 		this.line("Person", text, !!resumed);
-		this.touch();
+		this.spokenTo();
 		await this.speakAnswer(live);
 	}
 
@@ -962,7 +1006,7 @@ export class VoiceEngine {
 		const summary: TurnSummary = { id, ...base, heard: "repeat", ...(speaker ? { speaker } : {}), firstPhraseMs: null, firstAudioMs: null, interrupted: false };
 		const live: Live = { id, text: "", abort: new AbortController(), endClock: 0, audio: new Float32Array(0), done: false, phrases: new Map(), acting: false, summary };
 		this.current = live;
-		this.touch();
+		this.spokenTo();
 		await this.speakAnswer(live, (async function* (): AsyncIterable<AnswerEvent> {
 			yield { kind: "text", text };
 		})());

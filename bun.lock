@@ -8,7 +8,7 @@
         "@earendil-works/chord": "1.10.0",
         "@earendil-works/pi-ai": "1.10.0",
         "@earendil-works/pi-durable": "1.10.0",
-        "@toolbelt/sdk": "https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.33.0/toolbelt-sdk-0.33.0.tgz",
+        "@toolbelt/sdk": "https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.44.0/toolbelt-sdk-0.44.0.tgz",
         "onnxruntime-node": "1.31.1",
       },
       "devDependencies": {
@@ -110,7 +110,7 @@
 
     "@stablelib/base64": ["@stablelib/base64@1.0.1", "", {}, "sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ=="],
 
-    "@toolbelt/sdk": ["@toolbelt/sdk@https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.33.0/toolbelt-sdk-0.33.0.tgz", { "bin": { "toolbelt-release": "./release/cli.js" } }, "sha512-bDif736fFe5Ysv1nwyJb4ls3yFGUcOj3ufzIq1dzZ9khhD/AncB7NIvd4Y8KiePcT9xlApVnq27JHdwVmJjHwA=="],
+    "@toolbelt/sdk": ["@toolbelt/sdk@https://github.com/tkarakai/toolbelt/releases/download/sdk-v0.44.0/toolbelt-sdk-0.44.0.tgz", { "bin": { "toolbelt-release": "./release/cli.js" } }, "sha512-h/EL+GfurV1VgBnfzuFG79LB6iRxTPJur7qST0y1FFNp/YpaayGeZANoYl1uAomPuMVdIJTYUQDIr4hmlxPCZw=="],
 
     "@types/bun": ["@types/bun@1.5.0", "", { "dependencies": { "bun-types": "1.5.0" } }, "sha512-0M9ZFP/obsQnRCvch2JAtu4i4NOCs3Joij6C/vIeAnAql2Af90NZbgrFIOY/5KCZPQ0ModYyEfF6iCD95zsawQ=="],
 

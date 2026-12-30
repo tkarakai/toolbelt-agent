@@ -72,9 +72,11 @@ with any agent in use. **Only answer me** records three sentences so it answers 
 small model on this Mac tells what you mean: "shut up" stops it, "thank you" gets a "you're
 welcome", "say that again" repeats the answer, "that's all" ends the conversation, and something
 said to someone else isn't answered. **Call word** (experimental) records a name you'd call the
-assistant by, in any language, and lets you try how well it's recognized; calling the assistant
-with it comes in a later version. Voice
-is off by default and loads nothing until you start talking.
+assistant by, in any language. With **Listen for it** on, saying it at the Mac, or near a phone with
+ToolBelt open and its ear button on, starts a conversation without touching anything ("hey Marlowe,
+what's due today?"), which goes back to sleep after a minute of quiet. That needs ToolBelt 0.56.0,
+which owns the microphone, asks you once and has a Pause. Voice is off by default and loads nothing
+until you start talking.
 
 ## What the agent can do
 

@@ -8,13 +8,14 @@
 // voice on pays nothing but the download.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { ComposerVoice, Context, VoicePlayed, VoiceStart, VoiceStopReason } from "@toolbelt/sdk";
+import type { ComposerVoice, Context, VoicePlayed, VoiceStandbyState, VoiceStart, VoiceStopReason } from "@toolbelt/sdk";
 import type { SessionUpdate } from "./acp";
 import { CallWord, loadCallWord, WAKE_COMPOSER } from "./callword";
 import type { AgentSession } from "./session";
 import type { VoiceSettings } from "./settings";
+import { Standby, type Call } from "./standby";
 import { engineConfig } from "./voice/tuning";
-import type { AnswerEvent, EngineOut, VoiceEngine } from "./voice/engine";
+import type { AnswerEvent, EngineConfig, EngineOut, VoiceEngine } from "./voice/engine";
 import type { Synthesize } from "./voice/phrases";
 import type { SpeechServer } from "./voice/speech";
 import { PlaybackClock, type VoiceLogEvent } from "./voicelog";
@@ -34,6 +35,17 @@ export function spokenProblem(text: string): string {
 
 /** The voice note's action: answer a turn the voice check refused. */
 export const HEARD = "voice-heard";
+/** The voice note's action on a conversation opened by the call word: it wasn't called. */
+export const NOT_CALLED = "voice-not-called";
+/** The chat's composer and surface: where a call opens the conversation. */
+const CHAT = { surface: "floating", composer: "ask" };
+
+/**
+ * A conversation opened by the call word goes back to sleep by itself: after a minute in which
+ * nothing was said to it (whatever else it heard), or a few seconds when it was called and nothing
+ * followed. ToolBelt's falling tone says so; no goodbye is spoken into the room.
+ */
+export const CALLED: Partial<EngineConfig> = { idleCloseMs: 60_000, firstCloseMs: 8_000, idleBySpoken: true, countdownMs: 15_000, goodbye: false };
 
 type Loaded = {
 	engine: typeof import("./voice/engine");
@@ -67,6 +79,10 @@ export type TalkOptions = {
 	idle?: () => void;
 	/** A conversation started. */
 	started?: () => void;
+	/** The call word was heard: the chat has to show, with its composer, for the conversation to open. */
+	called?: () => void;
+	/** It wasn't called after all: takes back the last `asked` questions and their answers. */
+	takeBack?: (asked: number) => Promise<void>;
 	/** Plugin ids → names, for "Checking OnTrack." */
 	names?: () => Record<string, string>;
 	log?: (line: string) => void;
@@ -95,6 +111,10 @@ type Live = {
 	mic: { last: number; chunks: number; late: number; maxGapMs: number };
 	/** Clips sent to play, to tell how late their playback reports come. */
 	clips: PlaybackClock;
+	/** The call word opened it, the call that did, and what was asked since. */
+	called: boolean;
+	call: Call | null;
+	asked: number;
 };
 
 type Enrolling = { session: string; clips: Float32Array[]; detector: import("./voice/turn").TurnDetector; chain: Promise<unknown>; saving: boolean };
@@ -112,20 +132,41 @@ export class Talk {
 	private told = new Set<string>();
 	/** Recording and trying the call word (its own page). */
 	readonly callWord: CallWord;
+	/** Listening for it while no conversation is on. */
+	readonly standby: Standby;
+	/** The call word was just heard: the conversation it opens hasn't started yet. */
+	private call: Call | null = null;
 	private callWordParts: ReturnType<typeof loadCallWord> | null = null;
 
 	constructor(private readonly o: TalkOptions) {
+		const load = () => {
+			this.callWordParts ??= this.runtime().then(loadCallWord);
+			this.callWordParts.catch(() => (this.callWordParts = null));
+			return this.callWordParts;
+		};
+		this.standby = new Standby({
+			dir: o.dir,
+			...CHAT,
+			settings: o.settings,
+			saved: () => this.callWord.saved,
+			hasVoiceprint: () => this.hasVoiceprint,
+			load,
+			called: (call) => {
+				this.call = call;
+				o.called?.();
+			},
+			changed: o.changed,
+			...(o.log ? { log: o.log } : {}),
+			...(o.record ? { record: o.record } : {}),
+		});
 		this.callWord = new CallWord({
 			dir: o.dir,
 			settings: o.settings,
 			hasVoiceprint: () => this.hasVoiceprint,
 			voiceprint: async () => (await import("./voice/speaker")).loadVoiceprint(o.dir)?.v ?? null,
-			load: () => {
-				this.callWordParts ??= this.runtime().then(loadCallWord);
-				this.callWordParts.catch(() => (this.callWordParts = null));
-				return this.callWordParts;
-			},
+			load,
 			changed: o.changed,
+			recorded: () => this.standby.sync(this.ctx, true),
 			...(o.log ? { log: o.log } : {}),
 			...(o.record ? { record: o.record } : {}),
 		});
@@ -184,7 +225,25 @@ export class Talk {
 			this.live.engine?.mute(on);
 		},
 		stop: (session: string, reason: VoiceStopReason) => this.stopped(session, reason),
+		standby: (state: VoiceStandbyState, until: number | undefined) => this.standby.state(state, until),
 	};
+
+	/** The plugin started: from here on ToolBelt can be asked to listen for the call word. */
+	begin(ctx: Context) {
+		this.ctx = ctx;
+		this.standby.sync(ctx);
+	}
+
+	/** "Wasn't for you": the call word was heard in something else. Ends the conversation and takes back what came of it. */
+	async notCalled() {
+		const live = this.live;
+		if (!live?.called || !this.ctx) return;
+		// With what decided the call, so the log shows which ones were wrong.
+		this.o.record?.({ e: "wake-wrong", session: live.session, ...(live.call ? { score: round(live.call.score, 3), cutoff: round(live.call.cutoff, 3), ...(live.call.voice ? { voice: round(live.call.voice.score, 3) } : {}) } : {}), asked: live.asked });
+		this.ctx.voice.end(live.session);
+		this.stopped(live.session, "person");
+		if (live.asked) await this.o.takeBack?.(live.asked);
+	}
 
 	/** "That was me": answers the turn the voice check refused last. */
 	overrule() {
@@ -195,7 +254,8 @@ export class Talk {
 	/** The voice settings changed: the engine on takes them at once. */
 	updated() {
 		const s = this.o.settings();
-		this.live?.engine?.update({ ...engineConfig(s.tuned, s.phrases), longWaitMs: s.longWait, idleCloseMs: s.idle * 1000, onlyMe: s.onlyMe && this.hasVoiceprint });
+		this.live?.engine?.update({ ...engineConfig(s.tuned, s.phrases), longWaitMs: s.longWait, idleCloseMs: s.idle * 1000, onlyMe: s.onlyMe && this.hasVoiceprint, ...(this.live.called ? CALLED : {}) });
+		this.standby.sync();
 		if (!s.on && this.live && this.ctx) this.ctx.voice.end(this.live.session);
 	}
 
@@ -214,6 +274,7 @@ export class Talk {
 		this.live = null;
 		this.enrolling = null;
 		this.callWord.close();
+		this.standby.close();
 	}
 
 	/** onnxruntime and where the models are; the models themselves load as they're needed. */
@@ -239,16 +300,27 @@ export class Talk {
 
 	private async start(start: VoiceStart, ctx: Context) {
 		this.ctx = ctx;
+		if (start.standby) {
+			// The conversation's models too, so the answer to a call doesn't wait for them.
+			void this.load().catch(() => {});
+			return this.standby.start(start.session, start.via);
+		}
 		if (start.composer === ENROLL_COMPOSER) return this.startEnrolling(start.session, ctx);
 		if (start.composer === WAKE_COMPOSER) return this.callWord.start(start.session, ctx);
 		this.live?.engine?.close();
-		const live: Live = { session: start.session, engine: null, pending: [], failed: false, turns: 0, mic: { last: 0, chunks: 0, late: 0, maxGapMs: 0 }, clips: new PlaybackClock() };
+		const live: Live = { session: start.session, engine: null, pending: [], failed: false, turns: 0, mic: { last: 0, chunks: 0, late: 0, maxGapMs: 0 }, clips: new PlaybackClock(), called: !!start.called, call: this.call, asked: 0 };
+		this.call = null;
 		this.live = live;
 		// From the first chunk, so the recording and the log's `audioMs` cover what arrives while the models load.
 		const kept = this.o.settings();
 		if (engineConfig(kept.tuned, kept.phrases).recordAudio) this.o.audio?.open(live.session);
 		else this.o.audio?.close();
 		this.view = { state: "listening" };
+		if (live.called) {
+			const heardMs = this.standby.handOver((pcm) => this.audio(live.session, pcm));
+			this.o.record?.({ e: "called", session: live.session, heardMs });
+			this.note(undefined);
+		}
 		this.o.started?.();
 		this.o.changed();
 		try {
@@ -263,7 +335,7 @@ export class Talk {
 			const english = l.speech.englishVoice(voice);
 			const voiceprint = s.onlyMe ? l.speaker.loadVoiceprint(this.o.dir) : null;
 			if (this.live !== live) return;
-			this.o.record?.({ e: "start", session: live.session, ...(this.o.audio?.file ? { audio: this.o.audio.file } : {}), stt, tts, voice, speed: s.speed, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: s.idle, tuned: s.tuned, config: engineConfig(s.tuned, s.phrases) });
+			this.o.record?.({ e: "start", session: live.session, ...(this.o.audio?.file ? { audio: this.o.audio.file } : {}), stt, tts, voice, speed: s.speed, onlyMe: !!voiceprint, longWaitMs: s.longWait, idleS: live.called ? CALLED.idleCloseMs! / 1000 : s.idle, called: live.called, tuned: s.tuned, config: engineConfig(s.tuned, s.phrases) });
 			// The models answer their first request slowly (the server loads them): ask now, while the
 			// person is still saying their first sentence.
 			const warmed = (what: string) => (r: { ms: number } | null) => r && this.o.record?.({ e: "warm", session: live.session, what, ms: Math.round(r.ms) });
@@ -300,7 +372,7 @@ export class Talk {
 				},
 				answer: (text, o) => this.answer(text, o),
 				out: (m) => this.out(live.session, m),
-				config: { ...engineConfig(s.tuned, s.phrases), longWaitMs: s.longWait, idleCloseMs: s.idle * 1000, onlyMe: !!voiceprint },
+				config: { ...engineConfig(s.tuned, s.phrases), longWaitMs: s.longWait, idleCloseMs: s.idle * 1000, onlyMe: !!voiceprint, ...(live.called ? CALLED : {}) },
 				...(l.encoder ? { speaker: { encoder: l.encoder, voiceprint: voiceprint?.v ?? null } } : {}),
 				names: this.o.names?.() ?? {},
 				...(l.intent ? { intent: l.intent } : {}),
@@ -326,6 +398,7 @@ export class Talk {
 	}
 
 	private audio(session: string, pcm: Int16Array) {
+		if (this.standby.owns(session)) return void this.standby.audio(pcm);
 		if (this.enrolling?.session === session) return this.enrollAudio(pcm);
 		if (this.callWord.owns(session)) return void this.callWord.audio(pcm);
 		const live = this.live;
@@ -346,6 +419,7 @@ export class Talk {
 	}
 
 	private stopped(session: string, reason: VoiceStopReason) {
+		if (this.standby.owns(session)) return this.standby.stopped(session, reason);
 		if (this.enrolling?.session === session) {
 			this.enrolling = null;
 			this.o.changed();
@@ -429,8 +503,10 @@ export class Talk {
 				this.o.record?.({ e: m.e, session, ...m.data });
 				break;
 			case "heard":
+				// A continuation is asked again whole, in place of what it continues.
+				if (m.continues === undefined) this.live.asked++;
+				if (this.live.called && this.live.asked === 2) this.note(undefined);
 				break;
-
 		}
 	}
 
@@ -444,6 +520,8 @@ export class Talk {
 		} else {
 			delete this.view.note;
 			this.noteTurn = null;
+			// Until the second question it's easy to say that it wasn't called at all.
+			if (this.live?.called && this.live.asked < 2) this.view = { ...this.view, note: { text: "Heard your call word", action: { id: NOT_CALLED, label: "Wasn't for you" } } };
 		}
 		this.o.changed();
 	}

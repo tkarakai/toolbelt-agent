@@ -9,7 +9,7 @@ approvals and audit log.
 
 Toolbelt launches the bundled `index.js` with Bun. The plugin uses the public `@toolbelt/sdk`
 package over JSON lines on stdin/stdout; stderr is diagnostic output (agent stderr is relayed to it
-prefixed `[agent]`). The manifest declares protocol 3 and requires ToolBelt 0.34.0 (SDK 0.24.0 is
+prefixed `[agent]`). The manifest declares protocol 3 and requires ToolBelt 0.34.0 (SDK 0.44.0 is
 pinned). What agents are told (`PREAMBLE`, the Direct agent's `ROLE` and its maps) is written for
 the agent interface ToolBelt has had since 0.33.0 (`read_map`, `change`), and the plugin in view
 comes from 0.34.0's `in-view` capability, declared optional: without it the Direct agent guesses
@@ -823,13 +823,34 @@ microphone and the speaker on each screen; the plugin owns the conversation.
   complete. The microphone closes after two minutes without speech, or on leaving the page. The
   recordings are saved as `voice/wake.json`. A phrase and sentences that don't sound like one
   person (likeness under 0.3) are pointed out after recording either; Forget on "Only answer me"
-  removes the phrase's voiceprints and keeps its sounds. It only records and tries: nothing listens
-  for the call word outside this page yet. Logged: `wake-start` (what for, the cutoff and what it's made of),
+  removes the phrase's voiceprints and keeps its sounds. Logged: `wake-start` (what for, the cutoff and what it's made of),
   `wake-record`, `wake-heard` (each verdict and its scores), `wake-voice`, `wake-forget`, `wake-end`.
+- **Asleep** (`src/standby.ts`, `voice.standby`; experimental, capability `ui.voice-standby`). With voice
+  and the switch on and a call word saved, each start of the plugin asks ToolBelt to listen while no
+  conversation is on; ToolBelt owns the microphone, the person's permission, Pause and when it may
+  listen, on the Mac or on a paired phone in its place (the same sessions, `via: "remote"`). Its audio goes to `wake.ts` alone; the last 6 s are held in memory. A call
+  (`ctx.voice.call`) first puts the chat with its composer on screen: the ongoing conversation, the
+  chat on screen when it was used within two hours, or a new one. What was said from the end of the
+  call word (`WakeEvent.endMs`) goes to the conversation as its first audio, and so does the standby
+  audio until the conversation's own microphone arrives. A call that opens nothing within 20 s of
+  audio is given up. The phrase has to stand a little apart from what follows: run straight into the
+  next word it sounds different and is mostly missed.
+- **A called conversation** (`CALLED` in `talk.ts`) ends after 60 s in which nothing was said to it,
+  whatever "End after quiet" says, or 8 s if nothing was said to it at all (`firstCloseMs`). With
+  `idleBySpoken` only turns taken for it and its own answers restart the quiet; speech that began in
+  time is waited for, later speech isn't. The last 15 s show in the strip's hint, and it ends with
+  ToolBelt's falling tone, no spoken goodbye. Until its second question the strip has "Wasn't for
+  you" (`voice-not-called`): it ends the conversation, takes its question and answer out of the chat
+  and gives the next question a new session, so the agent doesn't know them either. Changes the
+  person allowed stay.
+- **What the log has of it**: `standby` (each state), `standby-start` (the cutoff, and `via`: the Mac or a phone), `wake` and
+  `wake-near` (every call, the phrase in another voice, and misses within 15% of the cutoff, with
+  their scores), `standby-end` (how much other speech there was and the closest it came), `called`
+  (how much was handed over), `wake-missed`, and `wake-wrong` with the call's scores.
 - **The window**: the chat composer gets `voice` when voice is on and ToolBelt offers `ui.voice`;
   the agents list gets a Voice row (`voice-settings`) opening the Voice settings page (form `voice`:
   `on`, `stt`, `tts`, `voice`, `speed`, `longWait`, `idle`, `show`; the "Only answer me" card with `voice-enroll`,
-  `voice-forget` and form `voice-only`; the "Call word" card with `voice-wake` and `voice-wake-forget`). The server's speech models are listed when the page opens
+  `voice-forget` and form `voice-only`; the "Call word" card with `voice-wake`, `voice-wake-forget` and, in form `voice-wake`, `standby`). The server's speech models are listed when the page opens
   (`/models/status` on oMLX, else names) and with `voice-models`. For Kokoro the Voice choice lists
   only the voices graded C+ or better, best first, each with accent, gender, grade and what stands
   out (`src/voice/voices.ts`); for VibeVoice (`en-Emma_woman`) each voice by name with its
@@ -861,7 +882,7 @@ holds the Direct agent's chats; `voice/voiceprint.json` the voiceprint (512 numb
 `voice/wake.json` the call word (its four recordings as the model's numbers and voiceprints, no audio);
 `voice/log.jsonl` the voice log (the last 14 days of spoken conversations: words, decisions and timings) and, when switched on, `voice/audio/` (their microphone audio).
 `modelApi.keepLoaded` (`"on"` or `""`), `voice` (`on`, `stt`, `tts`, `voice`, `longWait`, `idle`,
-`onlyMe`, `wake`) and `ongoing`, and a saved chat's `ongoing` and `notes` (and its `<id>.parts.jsonl`
+`onlyMe`, `wake`, `standby`) and `ongoing`, and a saved chat's `ongoing` and `notes` (and its `<id>.parts.jsonl`
 archive), were added within schema 1;
 older versions ignore them (and show the ongoing conversation as a saved chat). Keychain items (Toolbelt's, per plugin): `model-api/key` and
 `agents/<id>/env/<NAME>`; removing the plugin with its data deletes them.
@@ -880,6 +901,7 @@ engine with stand-in models (answering, fillers, barge-in with what was heard, j
 tool acknowledgement, approval waits, the voice check and "That was me", the end after quiet);
 `test/voice-wake.test.ts` and `test/callword.test.ts` check the call word on made-up sounds, and once with
 the real models on a Hungarian phrase spoken by a Mac voice (`voice-fixtures/wake-*.wav`);
+`test/standby.test.ts` checks calls, the hand-over and called conversations with the real engine;
 `test/voice-decide.test.ts` checks the turn policy with stand-in classifier results, and
 `test/voice-intent.test.ts` runs the real classifier on held-out turns (`voice-intent-eval.ts`:
 `EVAL`, and `CONFIRM`, written after the thresholds were set), each with its moment and what the

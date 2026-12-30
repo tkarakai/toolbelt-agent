@@ -382,7 +382,7 @@ test("voice settings: models from the server, the speed, pauses, the quiet spell
 	const vibeVoices = (vibe.children.find((c) => c.type === "form") as Extract<Node, { type: "form" }>).fields[3] as { options: { value: string; label: string }[] };
 	expect(vibeVoices.options.map((o) => o.label)).toEqual(["Best available (Emma)", "Emma", "German male"]);
 	const empty = view({ page: { view: "voice" }, voice: voiceView({ models: { state: "ok", stt: [], tts: [], voices: [] } }) });
-	expect(empty.children.some((c) => c.type === "text" && c.text.includes("Parakeet"))).toBe(true);
+	expect(empty.children.some((c) => c.type === "text" && String(c.text).includes("Parakeet"))).toBe(true);
 });
 
 test("voice settings: the Advanced card groups every timing, shows defaults and changes, and can reset", () => {
@@ -458,6 +458,17 @@ test("the call word: its card, recording it, and trying it with every verdict an
 	expect(trying.actions!.map((a) => a.id)).toEqual(["voice-settings", "voice-wake-again", "voice-wake-forget"]);
 	// Recording again: the saved one is kept meanwhile, and there's nothing to press twice.
 	expect(page({ saved: true, again: true }).actions!.map((a) => a.id)).toEqual(["voice-settings"]);
+});
+
+test("listening for the call word: the switch where ToolBelt can, and whether it listens", () => {
+	const wake = { ...voiceView().wake, saved: true };
+	const rows = (standby: typeof wake.standby, voice: Partial<typeof DEFAULTS.voice> = {}, hasVoiceprint = false) => (view({ page: { view: "voice" }, settings: { ...base.settings, voice: { ...DEFAULTS.voice, on: true, ...voice } }, voice: voiceView({ hasVoiceprint, wake: { ...wake, standby } }) }).children.find((c) => c.type === "card" && c.id === "call-word") as Extract<Node, { type: "card" }>).children;
+	expect(rows(undefined)).toMatchObject([{ type: "text", text: expect.stringContaining("Update ToolBelt") }]);
+	expect(rows({ state: null, problem: null }, { on: false })).toMatchObject([{ type: "text", text: expect.stringContaining("Talk to the assistant") }]);
+	expect(rows({ state: null, problem: null })).toMatchObject([{ type: "form", id: "voice-wake", fields: [{ id: "standby", value: false }] }]);
+	expect(rows({ state: "listening", problem: null }, { standby: true })).toMatchObject([{ type: "form" }, { tone: "success" }, { text: expect.stringContaining("Anyone") }]);
+	expect(rows({ state: "asking", problem: null }, { standby: true, onlyMe: true }, true)).toMatchObject([{ type: "form" }, { tone: "warning", text: expect.stringContaining("asks you first") }]);
+	expect(rows({ state: null, problem: "no model" }, { standby: true })[1]).toMatchObject({ text: "Not listening: no model", tone: "warning" });
 });
 
 test("the chat's title says when the agent is catching up on the conversation", () => {

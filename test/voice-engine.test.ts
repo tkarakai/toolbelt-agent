@@ -551,6 +551,66 @@ describe("the voice engine", () => {
 		h.engine.close();
 	});
 
+	describe("opened by the call word", () => {
+		const called = { idleCloseMs: 6000, firstCloseMs: 2000, idleBySpoken: true, countdownMs: 3000, goodbye: false };
+		const tick = () => new Promise((r) => setTimeout(r, 1050));
+		const ends = (h: ReturnType<typeof harness>) => h.out.filter((m) => m.type === "end").length;
+
+		test("nothing said to it: it ends soon, without a word", async () => {
+			const h = harness({ said: [], config: called });
+			await h.feed(quiet(1.5));
+			await tick();
+			expect(ends(h)).toBe(0);
+			await h.feed(quiet(0.6));
+			await tick();
+			expect(ends(h)).toBe(1);
+			expect(h.spoken).toEqual([]);
+			h.engine.close();
+		});
+
+		test("once spoken to, it stays for the longer quiet, counted from its answer, and shows the last of it", async () => {
+			const h = harness({ said: ["What's overdue?"], config: called });
+			await h.feed(concat(loud(1), quiet(0.5)));
+			expect(h.asked).toHaveLength(1);
+			for (const c of clips(h.out)) h.engine.played(c, "played");
+			await h.feed(quiet(2.4));
+			await tick();
+			expect(ends(h)).toBe(0);
+			expect(h.out.some((m) => m.type === "state" && m.hint)).toBe(false);
+			await h.feed(quiet(1.2));
+			await tick();
+			expect(h.out.filter((m) => m.type === "state").at(-1)).toMatchObject({ state: "listening", hint: "Going to sleep in 3 s" });
+			await h.feed(quiet(2.4));
+			await tick();
+			expect(ends(h)).toBe(1);
+			h.engine.close();
+		});
+
+		test("other voices don't keep it awake, also while one is still talking; you do", async () => {
+			const vp = Float32Array.from([1, 0]);
+			let score = 0.1;
+			const h = harness({ said: [], transcripts: ["Tonight at nine, the news.", "Then the weather.", "Wait, one more."], config: { ...called, onlyMe: true }, voiceprint: vp, score: () => score });
+			await h.feed(concat(loud(1.6), quiet(0.5)));
+			await h.feed(loud(1.6)); // began after the two seconds were over
+			await tick();
+			expect(ends(h)).toBe(1);
+			h.engine.close();
+
+			score = 1;
+			const me = harness({ said: [], transcripts: ["What's overdue in Houses?"], config: { ...called, onlyMe: true }, voiceprint: vp, score: () => score });
+			await me.feed(quiet(1.5));
+			await me.feed(loud(0.3)); // began in time: it waits to hear what it is
+			await me.feed(loud(1.3));
+			await tick();
+			expect(ends(me)).toBe(0);
+			await me.feed(quiet(0.5));
+			expect(me.asked).toHaveLength(1);
+			await tick();
+			expect(ends(me)).toBe(0);
+			me.engine.close();
+		});
+	});
+
 	test("its own goodbye, heard by the microphone, doesn't keep the conversation going", async () => {
 		const h = harness({ said: ["I'll stop listening for now."], config: { idleCloseMs: 1000 } });
 		await h.feed(quiet(1.2)); // the microphone sends silence

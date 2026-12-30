@@ -151,6 +151,9 @@ describe("every page renders with declared ids, and events answer", () => {
 		expect(await host.event("floating", "field", { form: "voice-wake", field: "wake", value: "strict" })).toMatchObject({ handled: true });
 		expect(JSON.parse(readFileSync(join(root, "settings.json"), "utf8")).voice.wake).toBe("strict");
 		expect(await host.event("floating", "field", { form: "voice-wake", field: "wake", value: "loud" })).toMatchObject({ handled: false });
+		expect(await host.event("floating", "field", { form: "voice-wake", field: "standby", value: true })).toMatchObject({ handled: true });
+		expect(JSON.parse(readFileSync(join(root, "settings.json"), "utf8")).voice.standby).toBe(true);
+		expect(await host.event("floating", "field", { form: "voice-wake", field: "standby", value: "yes" })).toMatchObject({ handled: false });
 		expect(await host.event("floating", "voice-settings")).toMatchObject({ handled: true });
 		expect(await host.event("floating", "back")).toMatchObject({ handled: true });
 		expect(await host.event("floating", "done")).toMatchObject({ handled: true });
