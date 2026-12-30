@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Updated the libraries the Direct agent runs on (Pi 1.10) and the development dependencies (Bun types 1.5, TypeScript 7.1).
 
 ## 0.21.0 — 2026-12-23
 - **The Direct agent says what it can't do, and what would work instead.** Asked to look something up on the web, read a file or text you, it says so in a sentence and offers what it can do: you read it the detail and it records it, or it sets a reminder and says that it is a reminder and not a text. It no longer fills in a number or a date you didn't give, and it says what a row holds only after reading it.
