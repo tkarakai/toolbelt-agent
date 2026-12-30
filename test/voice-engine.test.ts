@@ -10,7 +10,7 @@ const RATE = 16000;
 const loud = (s: number) => new Float32Array(Math.round(s * RATE)).fill(0.5);
 const quiet = (s: number) => new Float32Array(Math.round(s * RATE));
 
-function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; stream?: (text: string, signal: AbortSignal) => AsyncIterable<AnswerEvent>; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void>; transcripts?: string[]; speakSeconds?: number; speakable?: (text: string) => string; embed?: (audio: Float32Array) => Float32Array; intent?: (text: string) => [Intent, number]; controller?: (m: Moment) => [DecisionLabel, number] | null }) {
+function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; stream?: (text: string, signal: AbortSignal) => AsyncIterable<AnswerEvent>; config?: Partial<EngineConfig>; voiceprint?: Float32Array; score?: () => number; slowAnswer?: Promise<void>; transcripts?: string[]; speakSeconds?: number; speakable?: (text: string) => string; own?: string[]; embed?: (audio: Float32Array) => Float32Array; intent?: (text: string) => [Intent, number]; controller?: (m: Moment) => [DecisionLabel, number] | null }) {
 	const spoken: string[] = [];
 	const out: EngineOut[] = [];
 	const asked: { text: string; continues: boolean }[] = [];
@@ -26,6 +26,7 @@ function harness(o: { said: string[]; answer?: (text: string) => AnswerEvent[]; 
 				if (!signal.aborted) onAudio(new Float32Array(Math.round((o.speakSeconds ?? 0.1) * 24000)).fill(0.1), 24000);
 			},
 			...(o.speakable ? { speakable: o.speakable } : {}),
+			...(o.own ? { own: async (text: string, { onAudio }: { onAudio: (c: Float32Array, rate: number) => void }) => (o.own!.push(text), onAudio(new Float32Array(2400).fill(0.1), 24000)) } : {}),
 		},
 		answer: async function* (text, { signal, continues }) {
 			asked.push({ text, continues });
@@ -76,6 +77,25 @@ const states = (out: EngineOut[]) => out.flatMap((m) => (m.type === "state" ? [m
 const clips = (out: EngineOut[]) => [...new Set(out.flatMap((m) => (m.type === "play" ? [m.clip] : [])))];
 
 describe("the voice engine", () => {
+	test("its own phrases are said by `own` (made ahead), the answer by the voice model as it streams", async () => {
+		const own: string[] = [];
+		const h = harness({ said: ["What's overdue in Houses?"], own, config: { ackAfterMs: 0 }, slowAnswer: Bun.sleep(400) });
+		await h.feed(concat(loud(1), quiet(0.5)));
+		await Bun.sleep(500);
+		expect(own).toHaveLength(1);
+		expect(ACKS).toContain(own[0]!);
+		expect(h.engine.ownPhrases()).toContain(own[0]!);
+		expect(h.spoken).toEqual(["Three tasks are overdue.", "The oldest is the roofer."]);
+	});
+
+	test("the phrases to make ahead are the ones switched on, the person's own in place of the built-in", () => {
+		const h = harness({ said: [], config: { ack: true, sayStill: false, phrases: { ack: ["Righto."] } } });
+		expect(h.engine.ownPhrases()[0]).toBe("Righto.");
+		expect(h.engine.ownPhrases()).not.toContain(ACKS[0]!);
+		expect(h.engine.ownPhrases()).not.toContain(STILL[0]!);
+		expect(h.engine.ownPhrases()).toContain(BYE);
+	});
+
 	test("a request is answered sentence by sentence; playback reports bring it back to listening", async () => {
 		const h = harness({ said: ["What's overdue in Houses?"] });
 		await h.feed(concat(loud(1), quiet(0.5)));

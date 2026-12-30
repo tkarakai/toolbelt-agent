@@ -169,16 +169,19 @@ export class VoiceAudio {
  */
 export class PlaybackClock {
 	private end = 0;
-	private clips = new Map<string, { at: number; samples: number; rate: number; local?: string }>();
+	private clips = new Map<string, { at: number; samples: number; rate: number; brokeMs: number; local?: string }>();
 
 	constructor(private readonly now: () => number = () => performance.now()) {}
 
 	/** Audio of a clip went out (`local`: one of the voice's own phrases). */
 	sent(clip: string, samples: number, rate: number, local?: string) {
 		let c = this.clips.get(clip);
-		if (c) c.samples += samples;
-		else this.clips.set(clip, (c = { at: Math.max(this.now(), this.end), samples, rate, ...(local ? { local } : {}) }));
-		this.end = c.at + (c.samples / c.rate) * 1000;
+		if (c) {
+			// It came slower than it plays: everything so far has played, and there was a gap.
+			if (samples && this.end) c.brokeMs += Math.max(0, this.now() - this.end);
+			c.samples += samples;
+		} else this.clips.set(clip, (c = { at: Math.max(this.now(), this.end), samples, rate, brokeMs: 0, ...(local ? { local } : {}) }));
+		this.end = c.at + c.brokeMs + (c.samples / c.rate) * 1000;
 	}
 
 	/** Whatever was queued was dropped. */
@@ -187,12 +190,12 @@ export class PlaybackClock {
 	}
 
 	/** The device finished a clip or cut it short: what the log says of it (null for an unknown clip). */
-	done(clip: string, outcome: "played" | "stopped"): { seconds: number; local?: string; lateMs?: number } | null {
+	done(clip: string, outcome: "played" | "stopped"): { seconds: number; local?: string; lateMs?: number; brokeMs?: number } | null {
 		const c = this.clips.get(clip);
 		this.clips.delete(clip);
 		if (outcome === "stopped") this.end = 0; // a stopped clip ends early, so it says nothing of the delay
 		if (!c) return null;
 		const ms = (c.samples / c.rate) * 1000;
-		return { seconds: Math.round(ms / 10) / 100, ...(c.local ? { local: c.local } : {}), ...(outcome === "played" ? { lateMs: Math.round(this.now() - c.at - ms) } : {}) };
+		return { seconds: Math.round(ms / 10) / 100, ...(c.local ? { local: c.local } : {}), ...(outcome === "played" ? { lateMs: Math.round(this.now() - c.at - c.brokeMs - ms) } : {}), ...(c.brokeMs >= 1 ? { brokeMs: Math.round(c.brokeMs) } : {}) };
 	}
 }
