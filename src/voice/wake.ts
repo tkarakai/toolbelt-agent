@@ -159,8 +159,16 @@ export type Sensitivity = "strict" | "normal" | "relaxed";
 const REACH: Record<Sensitivity, number> = { strict: 0.35, normal: 0.4, relaxed: 0.45 };
 /** Recordings that differ a lot allow no more than this: past it ordinary speech starts to match. */
 const MOST_SPREAD = 0.34;
-/** The average likeness to the recordings' voice a call needs, with "Only answer me" on. */
+/**
+ * The average likeness to the recordings' voice a call needs, with "Only answer me" on: at most
+ * this, and less for someone whose own recordings are less alike (`WakeWord.voiceNeeds`). In a real
+ * room one person's recordings were 0.42–0.49 alike and their calls 0.38–0.52, where synthetic
+ * voices are 0.8 alike. Not below `LEAST_VOICE`: other people pass more often the lower it is.
+ */
 export const WAKE_VOICE = 0.4;
+const LEAST_VOICE = 0.3;
+/** A call may be this much less alike than the recordings are to each other. */
+const VOICE_SLACK = 0.8;
 
 /** The recorded phrase, ready to be listened for. */
 export class WakeWord {
@@ -169,6 +177,8 @@ export class WakeWord {
 	readonly spread: number;
 	/** The phrase's voiceprint, or null when it was forgotten. */
 	readonly voiceprint: Float32Array | null;
+	/** The likeness to the recordings' voice a call needs. */
+	readonly voiceNeeds: number;
 
 	constructor(private readonly recordings: WakeRecording[]) {
 		this.phrases = recordings.map((r) => normalizeSounds(r.sounds));
@@ -176,6 +186,9 @@ export class WakeWord {
 		this.spread = own.reduce((n, x) => n + x, 0) / (own.length || 1);
 		const vectors = recordings.map((r) => r.vector).filter((v) => v.length);
 		this.voiceprint = vectors.length ? centroid(vectors) : null;
+		const pairs = vectors.flatMap((a, i) => vectors.slice(i + 1).map((b) => cosine(a, b)));
+		const alike = pairs.length ? pairs.reduce((n, x) => n + x, 0) / pairs.length : 1;
+		this.voiceNeeds = Math.min(WAKE_VOICE, Math.max(LEAST_VOICE, alike * VOICE_SLACK));
 	}
 
 	/** How long the phrase is, in ms. */
@@ -402,7 +415,7 @@ export class WakeDetector {
 		const margin = 3; // frames: as much around the phrase as a recording's voiceprint has
 		const said = this.recent.subarray(sampleAt(Math.max(0, at.from - margin)), sampleAt(at.to + 1 + margin));
 		const score = this.word.voiceprint && said.length > RATE / 4 ? this.word.voice((await this.encoder.embed(said, { trim: false })).vector) : null;
-		const voice = score === null ? null : { score, needs: WAKE_VOICE };
+		const voice = score === null ? null : { score, needs: this.word.voiceNeeds };
 		// Someone else, or the phrase not heard whole yet: the next checks may still take it for the person.
 		if (this.o.onlyMe() && voice && voice.score < voice.needs) {
 			if (!this.notMe || voice.score > this.notMe.voice!.score) this.notMe = { score: at.worst, voice };

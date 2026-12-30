@@ -648,14 +648,18 @@ microphone and the speaker on each screen; the plugin owns the conversation.
       phrase in another voice (`not-me`, with `onlyMe`), and of each stretch of speech that wasn't
       it (`other`, with the closest it came).
     - The voice check compares the phrase with the four recordings' own voiceprints (average
-      likeness at least `WAKE_VOICE`, 0.4). The voiceprint of the read sentences isn't used: 0.6 s
+      likeness at least `WakeWord.voiceNeeds`: four fifths of how alike the recordings are to each
+      other, between 0.3 and `WAKE_VOICE`, 0.4, since a real room makes one person's recordings
+      far less alike than synthetic ones). The voiceprint of the read sentences isn't used: 0.6 s
       of speech is too little to compare with other words, but not with the same ones.
     - On synthetic speech (24 phrases and voices in 17 languages, echo, noise down to 10 dB,
       streamed through these classes) normal caught 93% of 576 calls; none of 288 clips of ordinary
       speech woke it, and one of 175 of other people saying the phrase passed the voice check, which refused
       3% of the person's own calls. Names that sound alike are its weak spot: "hey bunny", "hey
-      daddy" and the like woke "hey buddy" in 36 of 48, other phrases' lookalikes in 2 of 80. It hasn't been
-      measured on real voices.
+      daddy" and the like woke "hey buddy" in 36 of 48, other phrases' lookalikes in 2 of 80. In
+      one person's first try with a phone in a real room, all 10 calls were caught (at 0.36–0.56, cutoff
+      0.57) and none of 41 other things said (three came within 0.05); their voice likeness was
+      0.38–0.52. No other person has been measured there.
   - `speech.ts`: speech-to-text (`/audio/transcriptions`) and streamed text-to-speech
     (`/audio/speech`, a WAV header then PCM) on Direct's model server's address and key. The
     speed setting goes to models that take `speed` (`takesSpeed`: Kokoro); for others `speak`

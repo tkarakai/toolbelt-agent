@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Context } from "@toolbelt/sdk";
-import { CallWord, WAKE_LIKENESS, WAKE_TIMES } from "../src/callword";
+import { CallWord, WAKE_TIMES } from "../src/callword";
 import { VOICE_DEFAULTS, type VoiceSettings } from "../src/settings";
 import type { VoiceLogEvent } from "../src/voicelog";
 import * as wake from "../src/voice/wake";
@@ -69,7 +69,6 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 test("the page says the detector's own numbers", () => {
 	expect(WAKE_TIMES).toBe(wake.WAKE_RECORDINGS);
-	expect(WAKE_LIKENESS).toBe(wake.WAKE_VOICE);
 });
 
 test("recorded, saved, and tried on the same microphone", async () => {

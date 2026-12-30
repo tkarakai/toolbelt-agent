@@ -3,7 +3,7 @@
 // the window from its gear button (and open by themselves on first run).
 import type { Action, ActionDeclaration, ComposerVoice, Field, FormDeclaration, Message, Meter, Node, Suggestion } from "@toolbelt/sdk";
 import type { AgentKind } from "./agents";
-import { WAKE_COMPOSER, WAKE_LIKENESS, WAKE_TIMES, type CallWordView, type Heard } from "./callword";
+import { WAKE_COMPOSER, WAKE_TIMES, type CallWordView, type Heard } from "./callword";
 import { connection, connections, type Connection, type Draft } from "./connections";
 import { API_NAMES, autoApi, destination, isLocal, preset, PRESETS, sameModel, type Preset } from "./model-api/config";
 import { IDLE_SUMMARY_SHARE, reserveTokens } from "./model-api/context";
@@ -871,7 +871,7 @@ function enrollView(v: VoiceView): Node {
 /** One thing heard while trying the call word, with the scores that decided it. */
 function heardItem(h: Heard, i: number): Extract<Node, { type: "list" }>["items"][number] {
 	const close = h.kind === "other" && h.score <= h.cutoff * 1.15;
-	const scores = [`distance ${h.score.toFixed(2)} of ${h.cutoff.toFixed(2)}`, ...(h.voice ? [`voice ${h.voice.score.toFixed(2)}`] : [])].join(" · ");
+	const scores = [`distance ${h.score.toFixed(2)} of ${h.cutoff.toFixed(2)}`, ...(h.voice ? [`voice ${h.voice.score.toFixed(2)}, needs ${h.voice.needs.toFixed(2)}`] : [])].join(" · ");
 	const [title, icon, color, label] =
 		h.kind === "call" ? (["Your call word", "check", "success", "Would wake"] as const) : h.kind === "not-me" ? (["Your call word, but not your voice", "user-x", "warning", "Ignored"] as const) : close ? (["Close, but not your call word", "circle-minus", "warning", "Ignored"] as const) : (["Something else", "circle-minus", "muted", "Ignored"] as const);
 	return { id: `${h.at}-${i}`, title, icon, subtitle: scores, dot: { color, label }, metaAt: h.at };
@@ -907,7 +907,7 @@ function wakeView(vs: VoiceSettings, v: VoiceView): Node {
 						{ value: "normal", label: "Normal" },
 						{ value: "relaxed", label: "Relaxed" },
 					],
-					description: `Strict wakes less on names that sound alike; Relaxed misses fewer calls. It takes effect at once, so change it while you try. Distance is how far what you said was from your recordings, and the most that wakes it. Voice is how much it sounded like you: “Only answer me” needs ${WAKE_LIKENESS.toFixed(2)}.`,
+					description: `Strict wakes less on names that sound alike; Relaxed misses fewer calls. It takes effect at once, so change it while you try. Distance is how far what you said was from your recordings, and the most that wakes it. Voice is how much it sounded like you, and what “Only answer me” needs: less if your recordings sounded less alike.`,
 				},
 			],
 		});

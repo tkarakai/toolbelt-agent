@@ -450,7 +450,7 @@ test("the call word: its card, recording it, and trying it with every verdict an
 	const trying = page({ saved: true, doing: "trying", calls: 1, heard: [{ ...heard, kind: "call", score: 0.31, voice: { score: 0.6, needs: 0.4 } }, { ...heard, kind: "not-me", score: 0.4, voice: { score: 0.1, needs: 0.4 } }, { ...heard, kind: "other", score: 0.55 }, { ...heard, kind: "other", score: 0.9 }] }, true);
 	const list = trying.children.find((c) => c.type === "list") as Extract<Node, { type: "list" }>;
 	expect(list.items.map((i) => i.title)).toEqual(["Your call word", "Your call word, but not your voice", "Close, but not your call word", "Something else"]);
-	expect(list.items[0]!.subtitle).toBe("distance 0.31 of 0.50 · voice 0.60");
+	expect(list.items[0]!.subtitle).toBe("distance 0.31 of 0.50 · voice 0.60, needs 0.40");
 	expect(new Set(list.items.map((i) => i.id)).size).toBe(4);
 	expect(trying.children.find((c) => c.type === "form")).toMatchObject({ id: "voice-wake", fields: [{ id: "wake", value: "normal" }] });
 	expect(trying.children.at(-1)).toMatchObject({ type: "composer", id: "wake" });

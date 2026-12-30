@@ -180,6 +180,15 @@ describe("listening", () => {
 	});
 });
 
+test("the voice a call needs follows how alike the recordings are, within limits", () => {
+	const sounds = { data: new Float32Array(20 * DIM).fill(1), count: 20, dim: DIM };
+	// Vectors whose every pair is `alike` alike.
+	const word = (alike: number) => new WakeWord([0, 1, 2, 3].map((i) => ({ sounds, vector: Float32Array.from([Math.sqrt(alike), ...[0, 1, 2, 3].map((j) => (i === j ? Math.sqrt(1 - alike) : 0))]) })) as never);
+	expect(word(0.8).voiceNeeds).toBeCloseTo(0.4);
+	expect(word(0.45).voiceNeeds).toBeCloseTo(0.36);
+	expect(word(0.2).voiceNeeds).toBeCloseTo(0.3);
+});
+
 describe("on disk", () => {
 	test("numbers only, for this person's eyes; forgetting the voice keeps the phrase", async () => {
 		const { r } = await recorded();

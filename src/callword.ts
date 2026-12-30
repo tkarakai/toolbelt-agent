@@ -15,8 +15,6 @@ import type { RecordEvent, WakeDetector, WakeEncoder, WakeEvent, WakeRecorder } 
 export const WAKE_COMPOSER = "wake";
 /** How many times the phrase is recorded (voice/wake.ts's WAKE_RECORDINGS, without loading it for the window). */
 export const WAKE_TIMES = 4;
-/** The likeness to the recorded voice a call needs with "Only answer me" on (voice/wake.ts's WAKE_VOICE). */
-export const WAKE_LIKENESS = 0.4;
 /** The microphone closes after this much audio with no speech in it: nobody is trying it any more. */
 const QUIET_MS = 120_000;
 /** Verdicts shown. */
